@@ -67,7 +67,7 @@ new_remote "$ORG/app"; seed "$ORG/app" "$OWNER"
 # --- a clean change -----------------------------------------------------------------------------
 fresh; change a.txt "hello"; run
 expect "clean change passes" 0 '^push-check: PASS$'
-assert "clean change: all 7 checks pass" [ "$(grep -c '^PASS' "$T/out")" = 7 ]
+assert "clean change: all 6 checks pass" [ "$(grep -c '^PASS' "$T/out")" = 6 ]
 
 fresh "$ORG/app" --depth 1; change a.txt "hello"; run
 expect "works in a shallow clone" 0 '^push-check: PASS$'
@@ -134,14 +134,11 @@ expect "planted: an unsigned commit" 1 "isn't signed"
 fresh; change a.txt "hi"; run --committer "Expected Committer <expected@example.invalid>"
 expect "--committer sets who the committer must be" 1 'is committed by Default Committer'
 
-# --- dates --------------------------------------------------------------------------------------
+# --- dates (not checked: a commit can keep its own time zone) ------------------------------------
 fresh; echo x > a.txt; git add -A
 GIT_AUTHOR_DATE="2026-01-05T08:00:00-1000" GIT_COMMITTER_DATE="2026-01-05T08:00:00-1000" git commit -q --author="$OWNER" -m "Update"; run
-expect "planted: a local time zone in the dates" 1 '^FAIL  dates'
-
-fresh; echo x > a.txt; git add -A
-GIT_AUTHOR_DATE="2026-01-05T08:00:00+0900" git commit -q --author="$OWNER" -m "Update"; run
-expect "planted: only the author date has a time zone" 1 'author date 2026-01-05 08:00:00 \+0900'
+expect "a local time zone in the dates is fine" 0 '^push-check: PASS$'
+assert "no dates line" [ "$(grep -c 'dates' "$T/out")" = 0 ]
 
 # --- Claude links -------------------------------------------------------------------------------
 fresh; echo x > a.txt; git add -A; git commit -q --author="$OWNER" -m "Update" -m "$CS: https://$CA/code/session_0000"; run
@@ -179,16 +176,16 @@ expect "a part of a word alone isn't a match" 0 '^PASS  other side'
 
 # --- several at once ----------------------------------------------------------------------------
 fresh; echo "qwix-handle" > a.txt; git add -A
-GIT_AUTHOR_DATE="2026-01-05T08:00:00-1000" git commit -q --author="owner <owner@example.invalid>" -m "Update" -m "$CS: x"; run
-expect "planted: four mistakes at once" 1 '^push-check: FAIL'
-assert "planted: four mistakes at once, four FAILs" [ "$(grep -c '^FAIL' "$T/out")" -ge 4 ]
+git commit -q --author="owner <owner@example.invalid>" -m "Update" -m "$CS: x"; run
+expect "planted: three mistakes at once" 1 '^push-check: FAIL'
+assert "planted: three mistakes at once, three FAILs" [ "$(grep -c '^FAIL' "$T/out")" -ge 3 ]
 
 # --- --all, for sweeps --------------------------------------------------------------------------
 new_remote "$ORG/hist"; seed "$ORG/hist" "$OWNER"
 (cd "$T/seed" && echo v > v.txt && git add -A && git commit -q --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "Bot" && git push -q origin main)
 fresh "$ORG/hist"; run --all
 expect "--all: a clean history passes, bot commits included" 0 '^push-check: PASS$'
-assert "--all: five checks (no committer or remote line)" [ "$(grep -c '^PASS' "$T/out")" = 5 ]
+assert "--all: four checks (no committer, remote or dates line)" [ "$(grep -c '^PASS' "$T/out")" = 4 ]
 assert "--all: changes nothing (no hook added)" [ ! -e "$T/w/.git/hooks/pre-push" ]
 
 (cd "$T/seed" && git pull -q origin main && echo "for Zorblat Trust" > old.txt && git add -A \
@@ -198,7 +195,7 @@ assert "--all: changes nothing (no hook added)" [ ! -e "$T/w/.git/hooks/pre-push
 fresh "$ORG/hist"; run --all
 expect "--all, planted: an old commit by another account" 1 '^FAIL  author: 1 not by the repo'
 expect "--all, planted: the other side's word in an old, removed file" 1 'old.txt:1: for Zorblat Trust'
-expect "--all, planted: a local time zone in old history" 1 '^FAIL  dates'
+assert "--all: a local time zone in old history isn't flagged" [ "$(grep -c 'dates' "$T/out")" = 0 ]
 
 # --- the command itself -------------------------------------------------------------------------
 bash "$PC" --org "$ORG" --other "$OTHER1" --all --push > "$T/out" 2>&1; echo $? > "$T/code"

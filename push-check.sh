@@ -16,7 +16,7 @@
 #                underscores between its parts ("Some Org" also catches some-org and SomeOrg).
 #   --push       push HEAD to the branch, only if every check passed
 #   --all        for sweeps: check every commit in the history instead of just the new ones
-#                (org, author, dates, Claude links and the other side's words). Changes nothing:
+#                (org, author, Claude links and the other side's words). Changes nothing:
 #                no fetch, no push, no hook. Bot commits are skipped in the author check.
 #   -C           the repo folder (default: the current folder)
 #   --remote     the remote to push to (default: origin)
@@ -30,9 +30,10 @@
 #   author      same name and email as the latest pushed commit not made by a bot, and that's
 #               a private GitHub noreply address
 #   committer   the default committer, and signed, so GitHub shows the commit as Verified (not with --all)
-#   dates       author and commit dates in UTC (+0000)
 #   claude      no Claude links (chat, session, project, artifact or share links, or a Claude session line)
 #   other side  none of the --other words in the added lines, file names, messages, authors or committers
+#
+# Commit dates aren't checked: a commit can keep the time zone it was made in.
 #
 # The first run in a folder also adds a small pre-push hook there (only if the folder has none), so a
 # plain "git push" stops and says to use --push. The hook holds no words and isn't part of the repo.
@@ -233,18 +234,6 @@ if [ "$ALL" = "no" ]; then
   fi
 fi
 
-# 5. dates
-bad=""
-for c in $COMMITS; do
-  z=$(git log -1 --format='%ad %cd' --date=format:%z "$c")
-  [ "$z" = "+0000 +0000" ] || bad="$bad$(git rev-parse --short "$c") has $(git log -1 --format='author date %ad, commit date %cd' --date=iso "$c")$TAB"
-done
-if [ -z "$bad" ]; then pass "dates: all in UTC"
-else
-  fail "dates: not in UTC (export TZ=UTC before committing)"
-  printf '%s' "$bad" | tr "$TAB" '\n' | head -n 5 | while IFS= read -r l; do detail "$l"; done
-fi
-
 # Everything that goes out, one record per line: "where<TAB>text".
 for c in $COMMITS; do
   h=$(git rev-parse --short "$c")
@@ -267,7 +256,7 @@ scan(){
   done | head -n 5
 }
 
-# 6. Claude links
+# 5. Claude links
 # Written so this file doesn't match itself ([u] and [-] match only u and -).
 CLAUDE_RE='claude\.ai/|claude\.ai$|claude\.site|claude[u]sercontent|claude[-]session|claude\.com/(chat|code|share|public|project|artifact)'
 hits=$(scan "$CLAUDE_RE")
@@ -277,7 +266,7 @@ else
   printf '%s\n' "$hits" | while IFS= read -r l; do detail "$l"; done
 fi
 
-# 7. the other side's words
+# 6. the other side's words
 found=0; i=0
 while [ "$i" -lt "${#RES[@]}" ]; do
   hits=$(scan "${RES[$i]}")
