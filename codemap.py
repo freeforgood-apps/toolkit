@@ -5,6 +5,7 @@ without reading whole files.
   python3 -I codemap.py FILE...
       Sections and functions, with line numbers, plus the lines that are
       embedded data (fonts, images) so they can be skipped when reading.
+      Classes and their methods are listed with the functions, in order.
 
   python3 -I codemap.py --uses NAME [--uses NAME ...] FILE...
       Every line that uses NAME, the function each one sits in, and the
@@ -14,8 +15,10 @@ Read-only: it changes nothing, uses no network and needs only Python 3.8+.
 It reads JavaScript (in .html, .js and .mjs files) and Python. It matches
 patterns rather than fully parsing the code, so treat it as a guide and read
 the lines it points to before changing anything. "Sits in" means the
-nearest named function, going by indentation, which is right for code laid
-out the usual way; "top level or callback" means no named function holds it.
+nearest named function or method, going by indentation, which is right for
+code laid out the usual way; "top level or callback" means none holds it.
+A JavaScript method is a line like `async health() {` in a class or object
+(`export default {` too); `if (...) {` and other blocks never count.
 Exits 0 when it ran, 2 when the command is wrong or a file can't be read.
 """
 import argparse
@@ -26,16 +29,30 @@ LONG = 1000  # a line this long is embedded data (a font, an image), not code
 DATA_RUN = re.compile(r"[A-Za-z0-9+/=]{200,}")  # base64 and similar, ignored when searching
 WIDTH = 100  # widest output line, so the map stays short
 
-_NAME = r"([A-Za-z_$][\w$]*)"
+_ID = r"[A-Za-z_$][\w$]*"
+_NAME = "(" + _ID + ")"
 DEFS = (
     # function name(  /  async function name(  /  function* name(
     re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*" + _NAME + r"\s*\("),
-    # const name = function  /  = (a, b) =>  /  = async x =>
+    # const name = function  /  = (a, b) =>  /  = async x =>  /  = class
     re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+" + _NAME
-               + r"\s*=\s*(?:async\s*)?(?:function\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"),
+               + r"\s*=\s*(?:async\s*)?(?:function\b|class\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"),
     # Python: def name(  /  class Name:
     re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)\s*[(:]"),
+    # JavaScript: class Name {  /  export default class Name extends Base {
+    re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+" + _NAME + r"\s*(?:\{|extends\b)"),
 )
+# The start of a JavaScript method in a class or object: async health(  /  static get total(
+# /  *ids(  /  #secret(  /  export default { async fetch(   It only counts when the ( closes
+# and `{` comes straight after (see method_def), which rules out calls like save(x);
+METHOD = re.compile(r"^\s*(?:export\s+default\s*\{\s*)?((?:(?:static|async|get|set)\s+)*\*?)(#?"
+                    + _ID + r")\s*\(")
+# Blocks that look like methods:  if (x) {  for (...) {  catch (e) {
+# A method with one of these names counts only with static, async, get, set or * in front.
+NOT_METHODS = {"if", "for", "while", "switch", "catch", "with"}
+# Never a method, even with async in front:  function (x) {  async function (x) {
+NEVER_METHODS = {"function"}
+HEADER = 20  # how many lines a method's ( ... ) may wrap onto
 # A section banner:  // ---- title ----   /* ==== title ==== */   <!-- ==== title ==== -->   # ---- title
 BANNER = re.compile(r"^\s*(?:/\*+|//+|<!--|#+)\s*[=\-─═]{3,}\s*(.*?)\s*[=\-─═]*\s*(?:\*+/|-->)?\s*$")
 COMMENT = re.compile(r"^\s*(?:/\*+|//+|<!--|#+|\*)\s*(.*?)\s*(?:\*+/|-->)?\s*$")
@@ -50,7 +67,7 @@ def read_lines(path):
 
 
 def def_name(line):
-    """The function (or Python class) a line starts, or None."""
+    """The function or class a line starts, or None. Methods are method_def's."""
     if len(line) > LONG:
         return None
     for pattern in DEFS:
@@ -58,6 +75,70 @@ def def_name(line):
         if m:
             return m.group(1)
     return None
+
+
+def close_paren(lines, i, col):
+    """Where the ( at lines[i][col] closes: (line index, text after it), or None.
+
+    Skips brackets in quotes and after //, and gives up after HEADER lines
+    or at embedded data.
+    """
+    depth, quote = 0, None
+    for j in range(i, min(i + HEADER, len(lines))):
+        line = lines[j]
+        if len(line) > LONG:
+            return None
+        k = col if j == i else 0
+        while k < len(line):
+            ch = line[k]
+            if quote:
+                if ch == "\\":
+                    k += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in "'\"`":
+                quote = ch
+            elif line.startswith("//", k):
+                break
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return j, line[k + 1:]
+            k += 1
+        if quote != "`":  # only a template string runs on to the next line
+            quote = None
+    return None
+
+
+def method_def(lines, i):
+    """The JavaScript method lines[i] starts: (name, last line of its ( ... )), or None.
+
+    A name and ( ... ) with { straight after the ) can only be a method or a
+    block like if (...) {, since a call can't be followed by {.
+    """
+    line = lines[i]
+    if len(line) > LONG:
+        return None
+    m = METHOD.match(line)
+    if not m or m.group(2) in NEVER_METHODS or (not m.group(1) and m.group(2) in NOT_METHODS):
+        return None
+    closed = close_paren(lines, i, m.end() - 1)
+    if not closed or not closed[1].lstrip().startswith("{"):
+        return None
+    return m.group(2), closed[0]
+
+
+def find_defs(lines):
+    """For each line, (name, last line of its header) when it starts a function,
+    class or method, else None. The header is longer than one line only when
+    a method's ( ... ) wraps."""
+    defs = []
+    for i, line in enumerate(lines):
+        name = def_name(line)
+        defs.append((name, i) if name else method_def(lines, i))
+    return defs
 
 
 def banner_title(lines, i):
@@ -114,6 +195,7 @@ def wrap(items, first, rest=None):
 def file_map(path, lines):
     sections = [[None, None, []]]  # [line, title, [(line, name)]]
     data, count = [], 0
+    defs = find_defs(lines)
     for i, line in enumerate(lines):
         if len(line) > LONG:
             data.append(i + 1)
@@ -122,9 +204,8 @@ def file_map(path, lines):
         if title:
             sections.append([i + 1, title, []])
             continue
-        name = def_name(line)
-        if name:
-            sections[-1][2].append((i + 1, name))
+        if defs[i]:
+            sections[-1][2].append((i + 1, defs[i][0]))
             count += 1
     out = [f"{path}: {len(lines)} lines, {count} functions"]
     if data:
@@ -137,22 +218,23 @@ def file_map(path, lines):
     return out
 
 
-def enclosing(lines):
+def enclosing(lines, defs):
     """For each line, the name of the function it sits in (None at the top level).
 
     Goes by indentation: a function lasts until a line that is indented no
-    deeper than its own first line. Blank lines and embedded data don't count.
+    deeper than its own first line. Blank lines, embedded data and the rest
+    of a method's wrapped ( ... ) don't count.
     """
-    stack, where = [], []
-    for line in lines:
+    stack, where, header = [], [], -1
+    for i, line in enumerate(lines):
         if len(line) <= LONG and line.strip():
             flat = line.expandtabs(4)
             indent = len(flat) - len(flat.lstrip())
-            while stack and stack[-1][1] >= indent:
+            while i > header and stack and stack[-1][1] >= indent:
                 stack.pop()
-            name = def_name(line)
-            if name:
-                stack.append((name, indent))
+            if defs[i]:
+                stack.append((defs[i][0], indent))
+                header = max(header, defs[i][1])
         where.append(stack[-1][0] if stack else None)
     return where
 
@@ -171,12 +253,13 @@ def uses(name, files):
     pattern = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
     hits, inside, found_in = [], [], set()
     for path, lines in files:
-        where = enclosing(lines)
+        defs = find_defs(lines)
+        where = enclosing(lines, defs)
         for i, line in enumerate(lines):
             text = DATA_RUN.sub("", line)
             if not pattern.search(text):
                 continue
-            if def_name(line) == name:
+            if defs[i] and defs[i][0] == name:
                 label = "defined here"
             else:
                 label = where[i] or "top level or callback"

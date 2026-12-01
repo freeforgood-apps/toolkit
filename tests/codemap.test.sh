@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tests for codemap.py: the map and --uses find what they should, skip embedded data, and change nothing.
+# Tests for codemap.py: the map and --uses find what they should (classes and methods too, never
+# if/for/while/switch/catch blocks), give the same results as before on the older test files,
+# skip embedded data, and change nothing.
 # Everything is made up and stays in a temp folder: no network.
 # Run from the toolkit folder:  bash tests/codemap.test.sh
 set -uo pipefail
@@ -81,8 +83,181 @@ EOF
   for i in $(seq 1 30); do printf 'function caller%02d() {\n  ping();\n}\n' "$i"; done
   echo "</script>"; } > many.html
 
+# A made-up Cloudflare Worker: classes, every kind of method, the blocks that look like methods
+# (if, else if, for, for await, while, switch, try/catch both ways, a wrapped if, function callbacks),
+# calls that wrap or hold "(" and "{" in a string, a comment holding a "(" that never closes,
+# and a doc comment with a method-like example.
+cat > worker.js <<'EOF'
+// ---- Durable Object ----
+import { DurableObject } from "cloudflare:workers";
+
+/**
+ * Counts things. Example:
+ * save(x) {
+ */
+export class Counter extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.count = 0;
+  }
+
+  async health() {
+    if (this.count > 0) {
+      return bump(1);
+    }
+    else if (this.count < 0) {
+      bump(2);
+    }
+    for (const x of [1]) {
+      bump(x);
+    }
+    for await (const y of this.ids()) {
+      bump(y);
+    }
+    while (this.count > 9) {
+      bump(3);
+    }
+    switch (this.count) {
+      case 0: {
+        bump(4);
+        break;
+      }
+    }
+    try {
+      bump(5);
+    } catch (err) {
+      bump(6);
+    }
+    try {
+      bump(7);
+    }
+    catch (err) {
+      bump(8);
+    }
+    if (
+      this.count === 1 &&
+      this.count !== 2
+    ) {
+      bump(9);
+    }
+    [1, 2].forEach(function (n) {
+      bump(n);
+    });
+    [3].forEach(
+      function (n) {
+        bump(n);
+      }
+    );
+    bump(
+      10,
+    ).toString();
+    report("a (tricky) string {", bump(11));
+    return false;
+  }
+
+  static create() {
+    return bump(12);
+  }
+
+  get total() {
+    return bump(13);
+  }
+
+  set total(v) {
+    this.count = bump(v);
+  }
+
+  *ids() {
+    yield bump(14);
+  }
+
+  static async *stream(
+    request, // the incoming request (or a copy, so this ( never closes
+    env = { key: ")" },
+  ) {
+    bump(15);
+  }
+
+  #secret(a = (1 + 2)) {
+    return bump(a);
+  }
+}
+
+class Plain {
+  run() { bump(16); }
+}
+
+const Anon = class {
+  go() {
+    bump(17);
+  }
+};
+
+function bump(n) {
+  return n;
+}
+
+function report(label, n) {
+  return label + n;
+}
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "GET") {
+      return bump(18);
+    }
+    return bump(19);
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(bump(20));
+  },
+};
+EOF
+
+# Object methods: the object opened on the method's own line, a method named get, and
+# keyword names that count only with a modifier in front.
+cat > more.mjs <<'EOF'
+export default { async fetch(request, env) {
+  return bump(1);
+}, };
+const api = {
+  get(id) {
+    return bump(id);
+  },
+  get with() {
+    return bump(2);
+  },
+  async catch(err) {
+    return bump(3);
+  },
+};
+function bump(n) { return n; }
+EOF
+
+# Anonymous callbacks on their own line, plain, async and generator: never methods.
+cat > callbacks.js <<'EOF'
+function main() {
+  items.map(
+    async function (item) {
+      bump(item);
+    }
+  );
+  list.forEach(
+    function (x) {
+      bump(x);
+    }
+  );
+  list.forEach(
+    function* (y) {
+      bump(y);
+    }
+  );
+}
+EOF
+
 line(){ grep -nF -- "$1" "$2" | head -1 | cut -d: -f1; }   # line FIXED-TEXT FILE : first line number holding it
-before=$(cat app.html tool.py many.html | cksum)
+before=$(cat app.html tool.py many.html worker.js more.mjs callbacks.js | cksum)
 
 run(){ python3 -I "$CM" "$@" > "$T/out" 2>&1; echo $? > "$T/code"; }
 OKS=0; BADS=0
@@ -99,6 +274,12 @@ assert(){ # assert NAME TEST... : passes when the test after the name succeeds
 has(){ grep -Eq -- "$1" "$T/out"; }
 hasnt(){ ! grep -Eq -- "$1" "$T/out"; }
 count(){ [ "$(grep -Ec -- "$1" "$T/out")" = "$2" ]; }
+listed(){ grep -Eq -- "(^ +|, )$1 $2(,|$)" "$T/out"; }   # listed LINE NAME : the map lists NAME at LINE
+same(){ # same NAME : after run, exit 0 and the output is exactly the text given on stdin
+  local want; want=$(cat)
+  if [ "$(cat "$T/code")" = 0 ] && [ "$(cat "$T/out")" = "$want" ]; then OKS=$((OKS + 1)); echo "ok    $1"
+  else BADS=$((BADS + 1)); echo "WRONG $1"; diff <(echo "$want") "$T/out" | sed 's/^/      | /'; fi
+}
 
 # ---- the map ----
 run app.html
@@ -163,6 +344,178 @@ assert "uses: wrapped lines stay within 100 characters" test "$(sed -n '/used in
 run --uses nothingLikeThis app.html
 expect "uses: nothing found says so" 0 "^nothingLikeThis: no uses found$"
 
+# ---- the files above give exactly what codemap.py gave before it knew classes and methods ----
+run app.html tool.py many.html
+same "unchanged: the map of the three files" <<'EOF'
+app.html: 41 lines, 8 functions
+  embedded data, skip when reading: lines 7
+  4 Layout
+  9 Screens
+  12 helpers
+    13 $, 14 save
+  15 state
+    18 saveState, 22 load, 26 reset
+  27 drawing
+    30 render, 31 row, 35 ticks
+tool.py: 14 lines, 4 functions
+  1 reading
+    5 Store, 6 load, 9 save, 13 main
+many.html: 93 lines, 31 functions
+  (before the first section)
+    2 ping, 3 caller01, 6 caller02, 9 caller03, 12 caller04, 15 caller05, 18 caller06, 21 caller07,
+    24 caller08, 27 caller09, 30 caller10, 33 caller11, 36 caller12, 39 caller13, 42 caller14,
+    45 caller15, 48 caller16, 51 caller17, 54 caller18, 57 caller19, 60 caller20, 63 caller21,
+    66 caller22, 69 caller23, 72 caller24, 75 caller25, 78 caller26, 81 caller27, 84 caller28,
+    87 caller29, 90 caller30
+EOF
+run --uses saveState --uses save --uses '$' --uses render app.html
+same "unchanged: --uses on the single-file app" <<'EOF'
+saveState: 5 lines in 1 file
+  app.html:18 [defined here] function saveState() {
+  app.html:26 [reset] var reset = function () { state = {}; saveState(); };
+  app.html:33 [render] saveState();
+  app.html:37 [top level or callback] saveState();
+  app.html:39 [top level or callback] // saveState is named in this comment too
+  used inside: reset, render, top level or callback
+save: 2 lines in 1 file
+  app.html:14 [defined here] function save() { return 1; }
+  app.html:19 [saveState] save();
+  used inside: saveState
+$: 2 lines in 1 file
+  app.html:13 [defined here] const $ = (s) => document.querySelector(s);
+  app.html:31 [row] function row(x) { return $("#app") && x; }
+  used inside: row
+render: 1 lines in 1 file
+  app.html:30 [defined here] function render() {
+EOF
+run --uses load --uses Store --uses save --uses main tool.py
+same "unchanged: --uses on the Python file" <<'EOF'
+load: 2 lines in 1 file
+  tool.py:6 [defined here] def load(self, path):
+  tool.py:10 [save] self.load("x")
+  used inside: save
+Store: 2 lines in 1 file
+  tool.py:5 [defined here] class Store:
+  tool.py:14 [main] Store().save({})
+  used inside: main
+save: 2 lines in 1 file
+  tool.py:9 [defined here] def save(self, data):
+  tool.py:14 [main] Store().save({})
+  used inside: main
+main: 1 lines in 1 file
+  tool.py:13 [defined here] def main():
+EOF
+run --uses ping many.html
+same "unchanged: --uses with a wrapped list" <<'EOF'
+ping: 31 lines in 1 file
+  many.html:2 [defined here] function ping() { return 0; }
+  many.html:4 [caller01] ping();
+  many.html:7 [caller02] ping();
+  many.html:10 [caller03] ping();
+  many.html:13 [caller04] ping();
+  many.html:16 [caller05] ping();
+  many.html:19 [caller06] ping();
+  many.html:22 [caller07] ping();
+  many.html:25 [caller08] ping();
+  many.html:28 [caller09] ping();
+  many.html:31 [caller10] ping();
+  many.html:34 [caller11] ping();
+  many.html:37 [caller12] ping();
+  many.html:40 [caller13] ping();
+  many.html:43 [caller14] ping();
+  many.html:46 [caller15] ping();
+  many.html:49 [caller16] ping();
+  many.html:52 [caller17] ping();
+  many.html:55 [caller18] ping();
+  many.html:58 [caller19] ping();
+  many.html:61 [caller20] ping();
+  many.html:64 [caller21] ping();
+  many.html:67 [caller22] ping();
+  many.html:70 [caller23] ping();
+  many.html:73 [caller24] ping();
+  many.html:76 [caller25] ping();
+  many.html:79 [caller26] ping();
+  many.html:82 [caller27] ping();
+  many.html:85 [caller28] ping();
+  many.html:88 [caller29] ping();
+  many.html:91 [caller30] ping();
+  used inside: caller01, caller02, caller03, caller04, caller05, caller06, caller07, caller08,
+               caller09, caller10, caller11, caller12, caller13, caller14, caller15, caller16,
+               caller17, caller18, caller19, caller20, caller21, caller22, caller23, caller24,
+               caller25, caller26, caller27, caller28, caller29, caller30
+EOF
+
+# ---- classes and methods (Cloudflare Worker style) ----
+run worker.js
+expect "classes: counts classes and methods" 0 "^worker\.js: $(wc -l < worker.js | tr -d ' ') lines, 17 functions$"
+assert "classes: class with extends" listed "$(line 'export class Counter' worker.js)" Counter
+assert "classes: constructor" listed "$(line 'constructor(ctx' worker.js)" constructor
+assert "classes: async method" listed "$(line 'async health' worker.js)" health
+assert "classes: static method" listed "$(line 'static create' worker.js)" create
+assert "classes: getter" listed "$(line 'get total' worker.js)" total
+assert "classes: setter" listed "$(line 'set total' worker.js)" total
+assert "classes: generator method" listed "$(line '*ids()' worker.js)" ids
+assert "classes: wrapped ( ... ) is listed at its first line" listed "$(line '*stream(' worker.js)" stream
+assert "classes: private method with ( ) in a default" listed "$(line '#secret(' worker.js)" '#secret'
+assert "classes: class without extends" listed "$(line 'class Plain' worker.js)" Plain
+assert "classes: one-line method" listed "$(line 'run()' worker.js)" run
+assert "classes: const X = class" listed "$(line 'const Anon' worker.js)" Anon
+assert "classes: its method" listed "$(line 'go()' worker.js)" go
+assert "classes: functions still listed" listed "$(line 'function bump' worker.js)" bump
+assert "objects: export default methods" listed "$(line 'async fetch' worker.js)" fetch
+assert "objects: second method" listed "$(line 'async scheduled' worker.js)" scheduled
+assert "blocks: never listed as methods" hasnt "(^ +|, )[0-9]+ (if|else|for|while|switch|catch|try|with|function)(,|$)"
+assert "blocks: a doc comment example isn't a method" hasnt "(^ +|, )[0-9]+ save(,|$)"
+assert "calls: a call holding ( and { in a string isn't a method" hasnt "(^ +|, )$(line 'report("a' worker.js) "
+assert "classes: no line wider than 100 characters" test "$(awk 'length > 100' "$T/out" | wc -l | tr -d ' ')" = 0
+
+run --uses bump worker.js
+expect "methods: every use of bump" 0 "^bump: 27 lines in 1 file$"
+assert "methods: no line inside a method is top level" hasnt "top level or callback"
+assert "blocks: all 15 lines in if/for/while/switch/catch stay in their method" count "\[health\]" 15
+assert "blocks: else if on its own line" has "worker\.js:$(line 'bump(2)' worker.js) \[health\]"
+assert "blocks: for await" has "worker\.js:$(line 'bump(y)' worker.js) \[health\]"
+assert "blocks: case block in a switch" has "worker\.js:$(line 'bump(4)' worker.js) \[health\]"
+assert "blocks: } catch (err) {" has "worker\.js:$(line 'bump(6)' worker.js) \[health\]"
+assert "blocks: catch (err) { on its own line" has "worker\.js:$(line 'bump(8)' worker.js) \[health\]"
+assert "blocks: an if whose ( ... ) wraps" has "worker\.js:$(line 'bump(9)' worker.js) \[health\]"
+assert "blocks: a function callback" has "worker\.js:$(( $(line 'forEach(function' worker.js) + 1 )) \[health\]"
+assert "methods: static" has "worker\.js:$(line 'bump(12)' worker.js) \[create\]"
+assert "methods: getter and setter" count "\[total\]" 2
+assert "methods: generator" has "worker\.js:$(line 'bump(14)' worker.js) \[ids\]"
+assert "methods: after a wrapped ( ... )" has "worker\.js:$(line 'bump(15)' worker.js) \[stream\]"
+assert "methods: private" has "worker\.js:$(line 'bump(a)' worker.js) \[#secret\]"
+assert "methods: one-line" has "worker\.js:$(line 'bump(16)' worker.js) \[run\]"
+assert "methods: in const X = class" has "worker\.js:$(line 'bump(17)' worker.js) \[go\]"
+assert "objects: export default fetch" count "\[fetch\]" 2
+assert "objects: export default scheduled" has "worker\.js:$(line 'bump(20)' worker.js) \[scheduled\]"
+assert "methods: the list of methods" has "^  used inside: health, create, total, ids, stream, #secret, run, go, fetch, scheduled$"
+
+run --uses env --uses stream --uses total worker.js
+expect "methods: a wrapped ( ... ) belongs to its method" 0 "worker\.js:$(line 'env = {' worker.js) \[stream\]"
+assert "methods: a method's own line is where it's defined" has "worker\.js:$(line '*stream(' worker.js) \[defined here\]"
+assert "methods: getter and setter both defined here" count "\[defined here\] (get|set) total" 2
+
+run more.mjs
+expect "objects: the object opened on the method's line" 0 "^more\.mjs: $(wc -l < more.mjs | tr -d ' ') lines, 5 functions$"
+assert "objects: export default { async fetch(" listed 1 fetch
+assert "objects: a method named get" listed "$(line 'get(id)' more.mjs)" get
+assert "objects: get with() counts" listed "$(line 'get with' more.mjs)" with
+assert "objects: async catch() counts" listed "$(line 'async catch' more.mjs)" catch
+
+run --uses bump more.mjs
+expect "objects: uses inside them" 0 "^  used inside: fetch, get, with, catch$"
+
+run callbacks.js
+expect "callbacks: async function (x) { on its own line isn't a method" 0 "^callbacks\.js: $(wc -l < callbacks.js | tr -d ' ') lines, 1 functions$"
+run --uses bump callbacks.js
+expect "callbacks: their lines sit in the function around them" 0 "^  used inside: main$"
+
+sed 's/$/\r/' worker.js > crlf.js
+run --uses bump crlf.js
+expect "classes: Windows line endings give the same labels" 0 "crlf\.js:$(line 'bump(15)' worker.js) \[stream\]"
+assert "classes: Windows line endings, nothing top level" hasnt "top level or callback"
+
 # ---- mistakes and safety ----
 run
 expect "usage: no files" 2 "required"
@@ -172,7 +525,7 @@ run --uses
 expect "usage: --uses without a name" 2 "expected one argument"
 run --help
 expect "--help shows how to use it" 0 "^usage: codemap\.py"
-assert "changes nothing" test "$(cat app.html tool.py many.html | cksum)" = "$before"
+assert "changes nothing" test "$(cat app.html tool.py many.html worker.js more.mjs callbacks.js | cksum)" = "$before"
 
 echo
 echo "codemap tests: $OKS ok, $BADS wrong"
