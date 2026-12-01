@@ -18,9 +18,10 @@ the lines it points to before changing anything. "Sits in" means the
 nearest named function or method, going by indentation, which is right for
 code laid out the usual way; "top level or callback" means none holds it.
 A JavaScript method is a line like `async health() {` in a class or object
-(`export default {` too); `if (...) {` and other blocks never count. So do
-properties and fields set to a function: `fetch: async (request, env) => {`,
-`handle = (req) => {`. Methods, properties and fields aren't looked for in Python.
+(`export default {` too), and properties and fields set to a function count
+too (`fetch: async (request, env) => {`, `handle = (req) => {`); `if (...) {`
+and other blocks never do. Methods, properties and fields aren't looked for
+in Python. A function's ( ... ) may wrap onto up to 20 more lines.
 Exits 0 when it ran, 2 when the command is wrong or a file can't be read.
 """
 import argparse
@@ -45,6 +46,7 @@ DEFS = (
     # JavaScript: class Name {  /  export default class Name extends Base {
     re.compile(r"^\s*(?:export\s+(?:default\s+)?)?class\s+" + _NAME + r"\s*(?:\{|extends\b)"),
 )
+PY_DEF = DEFS[2]
 # The start of a JavaScript method in a class or object: async health(  /  static get total(
 # /  *ids(  /  #secret(  /  export default { async fetch(   It only counts when the ( closes
 # and `{` comes straight after (see method_def), which rules out calls like save(x);
@@ -62,7 +64,15 @@ FIELDS = (
     # handle = async (req) =>  /  static make = function  /  #check = x =>  /  onmessage = (e) =>
     re.compile(r"^\s*(?:static\s+)?(#?" + _ID + r")\s*=\s*" + _FUNC),
 )
-HEADER = 20  # how many lines a method's ( ... ) may wrap onto
+# An arrow function whose ( ... ) wraps or holds brackets, so FUNC can't see its =>; it only
+# counts when => comes straight after the ) closes (see def_header):
+#   const name = (  /  fetch: async ({ request }, env = f()) =>  /  handle = (
+ARROWS = (
+    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+" + _NAME + r"\s*=\s*(?:async\s*)?\("),
+    re.compile(r"^\s*(?:export\s+default\s*\{\s*)?" + _NAME + r"\s*:\s*(?:async\s*)?\("),
+    re.compile(r"^\s*(?:static\s+)?(#?" + _ID + r")\s*=\s*(?:async\s*)?\("),
+)
+HEADER = 20  # how many lines a function's or method's ( ... ) may wrap onto
 # A section banner:  // ---- title ----   /* ==== title ==== */   <!-- ==== title ==== -->   # ---- title
 BANNER = re.compile(r"^\s*(?:/\*+|//+|<!--|#+)\s*[=\-─═]{3,}\s*(.*?)\s*[=\-─═]*\s*(?:\*+/|-->)?\s*$")
 COMMENT = re.compile(r"^\s*(?:/\*+|//+|<!--|#+|\*)\s*(.*?)\s*(?:\*+/|-->)?\s*$")
@@ -76,34 +86,46 @@ def read_lines(path):
     return lines
 
 
-def def_name(line):
-    """The function or class a line starts, or None. Methods are method_def's."""
+def def_header(lines, i, js=True):
+    """The function or class lines[i] starts: (name, last line of its header), or None.
+
+    The header is longer than one line when the function's ( ... ) wraps
+    (function name(  /  def name(  /  const name = ( ... ) =>), so the lines up
+    to where it closes belong to the function too. Methods are method_def's.
+    Properties and fields set to a function are JavaScript, so they're looked
+    for only when js.
+    """
+    line = lines[i]
     if len(line) > LONG:
         return None
-    for pattern in DEFS:
+    for pattern in DEFS + (FIELDS if js else ()):
         m = pattern.match(line)
         if m:
-            return m.group(1)
+            end = i
+            # function name(  /  def name(  /  class Name(  , in the file's own language only
+            if m.group(0).endswith("(") and (pattern is PY_DEF) != js:
+                closed = close_paren(lines, i, m.end() - 1, js)
+                if closed:
+                    end = closed[0]
+            return m.group(1), end
+    if js:
+        for pattern in ARROWS:
+            m = pattern.match(line)
+            if m:
+                closed = close_paren(lines, i, m.end() - 1, js)
+                if closed and closed[1].lstrip().startswith("=>"):
+                    return m.group(1), closed[0]
+                return None
     return None
 
 
-def field_name(line):
-    """The JavaScript property or field set to a function that a line starts, or None."""
-    if len(line) > LONG:
-        return None
-    for pattern in FIELDS:
-        m = pattern.match(line)
-        if m:
-            return m.group(1)
-    return None
-
-
-def close_paren(lines, i, col):
+def close_paren(lines, i, col, js=True):
     """Where the ( at lines[i][col] closes: (line index, text after it), or None.
 
-    Skips brackets in quotes and after //, and gives up after HEADER lines
-    or at embedded data.
+    Skips brackets in quotes and comments (// in JavaScript, # in Python), and
+    gives up after HEADER lines or at embedded data.
     """
+    comment = "//" if js else "#"
     depth, quote = 0, None
     for j in range(i, min(i + HEADER, len(lines))):
         line = lines[j]
@@ -119,7 +141,7 @@ def close_paren(lines, i, col):
                     quote = None
             elif ch in "'\"`":
                 quote = ch
-            elif line.startswith("//", k):
+            elif line.startswith(comment, k):
                 break
             elif ch == "(":
                 depth += 1
@@ -154,15 +176,14 @@ def method_def(lines, i):
 def find_defs(lines, js=True):
     """For each line, (name, last line of its header) when it starts a function,
     class, method, or property or field set to a function, else None. The header
-    is longer than one line only when a method's ( ... ) wraps. Methods,
-    properties and fields are JavaScript, so they're looked for only when js."""
+    is longer than one line only when a ( ... ) wraps. Methods, properties and
+    fields are JavaScript, so they're looked for only when js."""
     defs = []
-    for i, line in enumerate(lines):
-        name = def_name(line) or (js and field_name(line))
-        if name:
-            defs.append((name, i))
-        else:
-            defs.append(method_def(lines, i) if js else None)
+    for i in range(len(lines)):
+        found = def_header(lines, i, js)
+        if not found and js:
+            found = method_def(lines, i)
+        defs.append(found)
     return defs
 
 

@@ -288,17 +288,17 @@ class Api {
   handle = async (req) => {
     bump(7);
   };
-  static make = (x) => {
+  static make = function (x) {
     bump(8);
   };
-  #hidden = () => {
+  #hidden = x => {
     bump(9);
   };
   count = 0;
   label = format("x");
 }
 
-onmessage = async (event) => {
+onmessage = async function (event) {
   bump(10);
 };
 
@@ -323,7 +323,17 @@ EOF
 
 # A property set to a function on the object's opening line.
 cat > inline.mjs <<'EOF'
-export default { fetch: async (request, env) => {
+export default { fetch: async request => {
+  return bump(1);
+}, };
+function bump(n) { return n; }
+EOF
+
+# The same, with the ( ... ) wrapping.
+cat > inline2.mjs <<'EOF'
+export default { fetch: async (
+  request,
+) => {
   return bump(1);
 }, };
 function bump(n) { return n; }
@@ -346,8 +356,107 @@ save(data) {
 """
 EOF
 
+# Functions whose ( ... ) wraps onto more lines or holds brackets: declarations, arrow functions,
+# a property and a field, and the lines that look like them but aren't (a wrapped sum and call).
+cat > wrapped.js <<'EOF'
+// ---- wrapped ----
+export function evaluate(
+  fun,
+  ...args
+) {
+  bump(1);
+}
+
+export function guard(check = (value) => {
+  return bump(2);
+}) {
+  bump(3);
+}
+
+async function load(
+  url, // the address (or a copy
+  options = { headers: ")" },
+) {
+  bump(4);
+}
+
+const handle = (app, opts = {
+  fetch: globalThis.fetch,
+}) => {
+  bump(5);
+};
+
+const parse = async (request, options = Object.create(null)) => {
+  bump(6);
+};
+
+const Fragment = ({
+  children,
+}) => {
+  bump(7);
+};
+
+export default {
+  fetch: async (
+    request,
+    env,
+  ) => {
+    bump(8);
+  },
+};
+
+class Api {
+  handle = (
+    req,
+  ) => {
+    bump(9);
+  };
+}
+
+const total = (a +
+  b);
+const value = (await load(
+  "x",
+)).body;
+bump(10);
+
+function bump(n) { return n; }
+EOF
+
+# The same in Python, where # starts a comment and // divides.
+cat > wrapped.py <<'EOF'
+def wrapped(
+    first,
+    second=(1, 2),  # a comment (with an open bracket
+    third=(10 // 3),
+) -> int:
+    return first + second[0]
+
+
+class Store(
+    dict,
+):
+    def save(self):
+        return self
+
+
+def after():
+    return wrapped(1)
+EOF
+
+# Python prose that reads like a JavaScript function: its ( ... ) isn't followed.
+cat > prose.py <<'EOF'
+def doc():
+    """Explains things. The mock returns this
+    async function itself (and not
+    a wrapper).
+    """
+    return 1
+EOF
+
 line(){ grep -nF -- "$1" "$2" | head -1 | cut -d: -f1; }   # line FIXED-TEXT FILE : first line number holding it
-before=$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs fields.py | cksum)
+before=$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs inline2.mjs fields.py \
+  wrapped.js wrapped.py prose.py | cksum)
 
 run(){ python3 -I "$CM" "$@" > "$T/out" 2>&1; echo $? > "$T/code"; }
 OKS=0; BADS=0
@@ -626,10 +735,48 @@ run inline.mjs
 expect "props: on the object's opening line" 0 "^    1 fetch, 4 bump$"
 run --uses bump inline.mjs
 expect "props: on the opening line, uses inside" 0 "^  used inside: fetch$"
+run inline2.mjs
+expect "props: wrapped, on the object's opening line" 0 "^    1 fetch, 6 bump$"
+run --uses bump inline2.mjs
+expect "props: wrapped, on the opening line, uses inside" 0 "^  used inside: fetch$"
 run fields.py
 expect "python: no properties, fields or methods looked for" 0 "^fields\.py: $(wc -l < fields.py | tr -d ' ') lines, 1 functions$"
 run --uses function fields.py
 expect "python: those lines stay in their def" 0 "^  used inside: apply$"
+
+# ---- functions whose ( ... ) wraps ----
+run wrapped.js
+expect "wrapped: counts them all" 0 "^wrapped\.js: $(wc -l < wrapped.js | tr -d ' ') lines, 10 functions$"
+assert "wrapped: arrow whose ( ... ) wraps" listed "$(line 'const handle' wrapped.js)" handle
+assert "wrapped: arrow whose ( ... ) holds brackets" listed "$(line 'const parse' wrapped.js)" parse
+assert "wrapped: arrow with a wrapped { ... } parameter" listed "$(line 'const Fragment' wrapped.js)" Fragment
+assert "wrapped: property" listed "$(line 'fetch: async (' wrapped.js)" fetch
+assert "wrapped: class field" listed "$(line '  handle = (' wrapped.js)" handle
+assert "wrapped: a wrapped sum or call isn't a function" hasnt "(^ +|, )[0-9]+ (total|value)(,|$)"
+run --uses bump wrapped.js
+expect "wrapped: every use of bump" 0 "^bump: 11 lines in 1 file$"
+assert "wrapped: each body sits in its function" has "^  used inside: evaluate, guard, load, handle, parse, Fragment, fetch, top level or callback$"
+assert "wrapped: function declaration" has "wrapped\.js:$(line 'bump(1)' wrapped.js) \[evaluate\]"
+assert "wrapped: an arrow in a default inside the ( ... )" has "wrapped\.js:$(line 'bump(2)' wrapped.js) \[guard\]"
+assert "wrapped: after a ( ... ) ending in }) {" has "wrapped\.js:$(line 'bump(3)' wrapped.js) \[guard\]"
+assert "wrapped: comment and quoted ) in the ( ... )" has "wrapped\.js:$(line 'bump(4)' wrapped.js) \[load\]"
+assert "wrapped: wrapped property" has "wrapped\.js:$(line 'bump(8)' wrapped.js) \[fetch\]"
+assert "wrapped: wrapped class field" has "wrapped\.js:$(line 'bump(9)' wrapped.js) \[handle\]"
+assert "wrapped: after a wrapped sum and call, top level" has "wrapped\.js:$(line 'bump(10)' wrapped.js) \[top level or callback\]"
+run --uses fun --uses url wrapped.js
+expect "wrapped: a parameter's own line sits in its function" 0 "wrapped\.js:$(line '  fun,' wrapped.js) \[evaluate\]"
+assert "wrapped: a parameter line with a comment" has "wrapped\.js:$(line '  url,' wrapped.js) \[load\]"
+
+run wrapped.py
+expect "python wrapped: counts them" 0 "^wrapped\.py: $(wc -l < wrapped.py | tr -d ' ') lines, 4 functions$"
+run --uses first wrapped.py
+expect "python wrapped: body and parameters sit in the def" 0 "^  used inside: wrapped$"
+assert "python wrapped: two lines" has "^first: 2 lines in 1 file$"
+run --uses dict --uses self wrapped.py
+expect "python wrapped: a wrapped class" 0 "wrapped\.py:$(line '    dict,' wrapped.py) \[Store\]"
+assert "python wrapped: its method" has "^  used inside: save$"
+run --uses wrapper prose.py
+expect "python prose: a JavaScript-looking ( ... ) isn't followed" 0 "prose\.py:$(line 'a wrapper' prose.py) \[doc\]"
 
 sed 's/$/\r/' worker.js > crlf.js
 run --uses bump crlf.js
@@ -645,7 +792,8 @@ run --uses
 expect "usage: --uses without a name" 2 "expected one argument"
 run --help
 expect "--help shows how to use it" 0 "^usage: codemap\.py"
-assert "changes nothing" test "$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs fields.py | cksum)" = "$before"
+assert "changes nothing" test "$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs inline2.mjs fields.py \
+  wrapped.js wrapped.py prose.py | cksum)" = "$before"
 
 echo
 echo "codemap tests: $OKS ok, $BADS wrong"
