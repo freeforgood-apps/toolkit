@@ -18,7 +18,9 @@ the lines it points to before changing anything. "Sits in" means the
 nearest named function or method, going by indentation, which is right for
 code laid out the usual way; "top level or callback" means none holds it.
 A JavaScript method is a line like `async health() {` in a class or object
-(`export default {` too); `if (...) {` and other blocks never count.
+(`export default {` too); `if (...) {` and other blocks never count. So do
+properties and fields set to a function: `fetch: async (request, env) => {`,
+`handle = (req) => {`. Methods, properties and fields aren't looked for in Python.
 Exits 0 when it ran, 2 when the command is wrong or a file can't be read.
 """
 import argparse
@@ -31,12 +33,13 @@ WIDTH = 100  # widest output line, so the map stays short
 
 _ID = r"[A-Za-z_$][\w$]*"
 _NAME = "(" + _ID + ")"
+# A function or class as a value:  function  /  (a, b) =>  /  async x =>  /  class
+_FUNC = r"(?:async\s*)?(?:function\b|class\b|\([^()]*\)\s*=>|" + _ID + r"\s*=>)"
 DEFS = (
     # function name(  /  async function name(  /  function* name(
     re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*" + _NAME + r"\s*\("),
     # const name = function  /  = (a, b) =>  /  = async x =>  /  = class
-    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+" + _NAME
-               + r"\s*=\s*(?:async\s*)?(?:function\b|class\b|\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"),
+    re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+" + _NAME + r"\s*=\s*" + _FUNC),
     # Python: def name(  /  class Name:
     re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)\s*[(:]"),
     # JavaScript: class Name {  /  export default class Name extends Base {
@@ -52,6 +55,13 @@ METHOD = re.compile(r"^\s*(?:export\s+default\s*\{\s*)?((?:(?:static|async|get|s
 NOT_METHODS = {"if", "for", "while", "switch", "catch", "with"}
 # Never a method, even with async in front:  function (x) {  async function (x) {
 NEVER_METHODS = {"function"}
+# JavaScript properties and fields set to a function (or class), which count like functions:
+FIELDS = (
+    # fetch: async (request, env) =>  /  run: function (  /  export default { fetch: req =>
+    re.compile(r"^\s*(?:export\s+default\s*\{\s*)?" + _NAME + r"\s*:\s*" + _FUNC),
+    # handle = async (req) =>  /  static make = function  /  #check = x =>  /  onmessage = (e) =>
+    re.compile(r"^\s*(?:static\s+)?(#?" + _ID + r")\s*=\s*" + _FUNC),
+)
 HEADER = 20  # how many lines a method's ( ... ) may wrap onto
 # A section banner:  // ---- title ----   /* ==== title ==== */   <!-- ==== title ==== -->   # ---- title
 BANNER = re.compile(r"^\s*(?:/\*+|//+|<!--|#+)\s*[=\-─═]{3,}\s*(.*?)\s*[=\-─═]*\s*(?:\*+/|-->)?\s*$")
@@ -71,6 +81,17 @@ def def_name(line):
     if len(line) > LONG:
         return None
     for pattern in DEFS:
+        m = pattern.match(line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def field_name(line):
+    """The JavaScript property or field set to a function that a line starts, or None."""
+    if len(line) > LONG:
+        return None
+    for pattern in FIELDS:
         m = pattern.match(line)
         if m:
             return m.group(1)
@@ -130,15 +151,24 @@ def method_def(lines, i):
     return m.group(2), closed[0]
 
 
-def find_defs(lines):
+def find_defs(lines, js=True):
     """For each line, (name, last line of its header) when it starts a function,
-    class or method, else None. The header is longer than one line only when
-    a method's ( ... ) wraps."""
+    class, method, or property or field set to a function, else None. The header
+    is longer than one line only when a method's ( ... ) wraps. Methods,
+    properties and fields are JavaScript, so they're looked for only when js."""
     defs = []
     for i, line in enumerate(lines):
-        name = def_name(line)
-        defs.append((name, i) if name else method_def(lines, i))
+        name = def_name(line) or (js and field_name(line))
+        if name:
+            defs.append((name, i))
+        else:
+            defs.append(method_def(lines, i) if js else None)
     return defs
+
+
+def is_js(path):
+    """Everything but Python is read as JavaScript (.html, .js, .mjs)."""
+    return not path.endswith(".py")
 
 
 def banner_title(lines, i):
@@ -195,7 +225,7 @@ def wrap(items, first, rest=None):
 def file_map(path, lines):
     sections = [[None, None, []]]  # [line, title, [(line, name)]]
     data, count = [], 0
-    defs = find_defs(lines)
+    defs = find_defs(lines, is_js(path))
     for i, line in enumerate(lines):
         if len(line) > LONG:
             data.append(i + 1)
@@ -253,7 +283,7 @@ def uses(name, files):
     pattern = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
     hits, inside, found_in = [], [], set()
     for path, lines in files:
-        defs = find_defs(lines)
+        defs = find_defs(lines, is_js(path))
         where = enclosing(lines, defs)
         for i, line in enumerate(lines):
             text = DATA_RUN.sub("", line)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for codemap.py: the map and --uses find what they should (classes and methods too, never
-# if/for/while/switch/catch blocks), give the same results as before on the older test files,
-# skip embedded data, and change nothing.
+# Tests for codemap.py: the map and --uses find what they should (classes, methods, and properties
+# and fields set to a function too, never if/for/while/switch/catch blocks), give the same results
+# as before on the older test files, skip embedded data, and change nothing.
 # Everything is made up and stays in a temp folder: no network.
 # Run from the toolkit folder:  bash tests/codemap.test.sh
 set -uo pipefail
@@ -256,8 +256,98 @@ function main() {
 }
 EOF
 
+# Properties and class fields set to a function, Cloudflare Worker style, and the lines that look
+# like them but aren't (plain values, calls, a call holding an arrow, a label, a ternary, a sum).
+cat > props.js <<'EOF'
+// ---- handlers ----
+export default {
+  fetch: async (request, env) => {
+    return bump(1);
+  },
+  scheduled: async function (event) {
+    bump(2);
+  },
+  queue: function* (batch) {
+    bump(3);
+  },
+  tail: (events) => {
+    bump(4);
+  },
+  email: msg => {
+    bump(5);
+  },
+  name: "worker",
+  options: { retry: 3 },
+  limits: compute(3),
+  onDone: debounce((x) => {
+    bump(6);
+  }),
+};
+
+class Api {
+  handle = async (req) => {
+    bump(7);
+  };
+  static make = (x) => {
+    bump(8);
+  };
+  #hidden = () => {
+    bump(9);
+  };
+  count = 0;
+  label = format("x");
+}
+
+onmessage = async (event) => {
+  bump(10);
+};
+
+function main(opts) {
+  loop: for (const x of [1]) {
+    bump(11);
+  }
+  const pick = opts.fast
+    ? (x) => x
+    : (x) => {
+      bump(12);
+    };
+  total = total + 1;
+  return pick;
+}
+
+function bump(n) { return n; }
+function compute(n) { return n; }
+function debounce(f) { return f; }
+function format(s) { return s; }
+EOF
+
+# A property set to a function on the object's opening line.
+cat > inline.mjs <<'EOF'
+export default { fetch: async (request, env) => {
+  return bump(1);
+}, };
+function bump(n) { return n; }
+EOF
+
+# Python lines that would look like a property, field or method in JavaScript.
+cat > fields.py <<'EOF'
+def apply(function, items):
+    table = {
+        key: function
+        for key in items
+    }
+    result = function(items)
+    return table, result
+
+SNIPPET = """
+save(data) {
+  return data;
+}
+"""
+EOF
+
 line(){ grep -nF -- "$1" "$2" | head -1 | cut -d: -f1; }   # line FIXED-TEXT FILE : first line number holding it
-before=$(cat app.html tool.py many.html worker.js more.mjs callbacks.js | cksum)
+before=$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs fields.py | cksum)
 
 run(){ python3 -I "$CM" "$@" > "$T/out" 2>&1; echo $? > "$T/code"; }
 OKS=0; BADS=0
@@ -511,6 +601,36 @@ expect "callbacks: async function (x) { on its own line isn't a method" 0 "^call
 run --uses bump callbacks.js
 expect "callbacks: their lines sit in the function around them" 0 "^  used inside: main$"
 
+# ---- properties and fields set to a function ----
+run props.js
+expect "props: counts them with the functions" 0 "^props\.js: $(wc -l < props.js | tr -d ' ') lines, 15 functions$"
+assert "props: async arrow" listed "$(line 'fetch: async' props.js)" fetch
+assert "props: async function" listed "$(line 'scheduled:' props.js)" scheduled
+assert "props: generator function" listed "$(line 'queue:' props.js)" queue
+assert "props: arrow" listed "$(line 'tail:' props.js)" tail
+assert "props: arrow without brackets" listed "$(line 'email:' props.js)" email
+assert "fields: async arrow" listed "$(line 'handle =' props.js)" handle
+assert "fields: static" listed "$(line 'static make' props.js)" make
+assert "fields: private" listed "$(line '#hidden' props.js)" '#hidden'
+assert "fields: a name set to a function" listed "$(line 'onmessage' props.js)" onmessage
+assert "props: plain values, calls, labels and sums aren't functions" hasnt "(^ +|, )[0-9]+ (name|options|limits|onDone|count|label|loop|pick|total)(,|$)"
+run --uses bump props.js
+expect "props: every use of bump" 0 "^bump: 13 lines in 1 file$"
+assert "props: each line sits in its property or field" has "^  used inside: fetch, scheduled, queue, tail, email, top level or callback, handle, make, #hidden,$"
+assert "props: ... and the list wraps" has "^               onmessage, main$"
+assert "props: a call holding an arrow isn't a function" has "props\.js:$(line 'bump(6)' props.js) \[top level or callback\]"
+assert "props: a label and a ternary stay in their function" count "\[main\]" 2
+run --uses format props.js
+expect "fields: a field set by a call sits in its class" 0 "props\.js:$(line 'label = format' props.js) \[Api\]"
+run inline.mjs
+expect "props: on the object's opening line" 0 "^    1 fetch, 4 bump$"
+run --uses bump inline.mjs
+expect "props: on the opening line, uses inside" 0 "^  used inside: fetch$"
+run fields.py
+expect "python: no properties, fields or methods looked for" 0 "^fields\.py: $(wc -l < fields.py | tr -d ' ') lines, 1 functions$"
+run --uses function fields.py
+expect "python: those lines stay in their def" 0 "^  used inside: apply$"
+
 sed 's/$/\r/' worker.js > crlf.js
 run --uses bump crlf.js
 expect "classes: Windows line endings give the same labels" 0 "crlf\.js:$(line 'bump(15)' worker.js) \[stream\]"
@@ -525,7 +645,7 @@ run --uses
 expect "usage: --uses without a name" 2 "expected one argument"
 run --help
 expect "--help shows how to use it" 0 "^usage: codemap\.py"
-assert "changes nothing" test "$(cat app.html tool.py many.html worker.js more.mjs callbacks.js | cksum)" = "$before"
+assert "changes nothing" test "$(cat app.html tool.py many.html worker.js more.mjs callbacks.js props.js inline.mjs fields.py | cksum)" = "$before"
 
 echo
 echo "codemap tests: $OKS ok, $BADS wrong"
