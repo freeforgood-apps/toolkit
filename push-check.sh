@@ -9,6 +9,7 @@
 # Usage:
 #   bash /tmp/toolkit/push-check.sh --org ORG [--org ORG ...] --other WORD [--other WORD ...] [--push]
 #        [-C folder] [--remote origin] [--branch name] [--committer "Name <email>"]
+#        [--delete-branch NAME [--unmerged-ok]]
 #
 #   --org        an org or account this side pushes to. Repeat for each. The remote's owner must be one.
 #   --other      a word that belongs to the other side: an org, account, domain, email or name.
@@ -23,6 +24,11 @@
 #   --branch     the branch to push to (default: the current branch's name)
 #   --committer  the committer every new commit must have (default: this folder's git config
 #                user.name and user.email, the one git uses when nothing overrides it)
+#   --delete-branch NAME
+#                check deleting the branch NAME on the remote instead of pushing; add --push to
+#                delete it. Ask the owner first, every time.
+#   --unmerged-ok  with --delete-branch: delete even though the branch has commits that aren't on
+#                the default branch. Only after the owner has seen that list and said yes.
 #
 # Checks, on every commit that isn't on the remote yet:
 #   org         the remote's owner is one of --org, and no --org name matches an --other word
@@ -35,6 +41,13 @@
 #
 # Commit dates aren't checked: a commit can keep the time zone it was made in.
 #
+# Checks with --delete-branch (nothing new goes out, so the commit checks don't apply):
+#   org         as above
+#   branch      NAME is on the remote, and isn't its default branch (that one is never deleted here)
+#   merged      everything on NAME is already on the default branch. If not, it lists what isn't and
+#               FAILs, unless --unmerged-ok is given
+# The delete is pinned to the commit checked, so if the branch moves in between, nothing is deleted.
+#
 # The first run in a folder also adds a small pre-push hook there (only if the folder has none), so a
 # plain "git push" stops and says to use --push. The hook holds no words and isn't part of the repo.
 #
@@ -45,7 +58,7 @@ set -uo pipefail
 usage_error(){ echo "push-check: $*" >&2; echo "Run it with --help to see how to use it." >&2; exit 2; }
 lower(){ printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-DIR="."; REMOTE="origin"; BRANCH=""; COMMITTER=""; PUSH="no"; ALL="no"
+DIR="."; REMOTE="origin"; BRANCH=""; COMMITTER=""; PUSH="no"; ALL="no"; DEL=""; UNMERGED_OK="no"
 ORGS=(); OTHERS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -57,6 +70,8 @@ while [ $# -gt 0 ]; do
     --committer) [ -n "${2:-}" ] || usage_error "--committer needs \"Name <email>\""; COMMITTER="$2"; shift 2 ;;
     --push)      PUSH="yes"; shift ;;
     --all)       ALL="yes"; shift ;;
+    --delete-branch) [ -n "${2:-}" ] || usage_error "--delete-branch needs a branch name"; DEL="$2"; shift 2 ;;
+    --unmerged-ok)   UNMERGED_OK="yes"; shift ;;
     -h|--help)   sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)           usage_error "unknown option: $1" ;;
   esac
@@ -64,6 +79,14 @@ done
 [ "${#ORGS[@]}" -gt 0 ]   || usage_error "give at least one --org (an org or account this side pushes to)"
 [ "${#OTHERS[@]}" -gt 0 ] || usage_error "give at least one --other (a word from the other side)"
 [ "$PUSH" = "yes" ] && [ "$ALL" = "yes" ] && usage_error "--all only checks, so it can't be used with --push"
+if [ -n "$DEL" ]; then
+  [ "$ALL" = "no" ] || usage_error "--delete-branch can't be used with --all"
+  [ -z "$BRANCH" ]  || usage_error "--branch is the branch to push to; give only --delete-branch NAME to delete one"
+  case "$DEL" in -*) usage_error "\"$DEL\" isn't a branch name" ;; esac
+  git check-ref-format "refs/heads/$DEL" 2>/dev/null || usage_error "\"$DEL\" isn't a branch name"
+elif [ "$UNMERGED_OK" = "yes" ]; then
+  usage_error "--unmerged-ok only goes with --delete-branch"
+fi
 
 # A word becomes a pattern: its letter and number parts, in order, with up to 3 other characters
 # between them. "Some Org" -> some[^[:alnum:]]{0,3}org, which also catches Some-Org and SomeOrg.
@@ -91,7 +114,7 @@ done
 cd "$DIR" 2>/dev/null || usage_error "no such folder: $DIR"
 git rev-parse --git-dir >/dev/null 2>&1 || usage_error "not a git repo: $DIR"
 URL=$(git config --get "remote.$REMOTE.url") || usage_error "this repo has no remote called $REMOTE"
-if [ -z "$BRANCH" ] && [ "$ALL" = "no" ]; then
+if [ -z "$BRANCH" ] && [ "$ALL" = "no" ] && [ -z "$DEL" ]; then
   BRANCH=$(git symbolic-ref -q --short HEAD) || usage_error "not on a branch, so give --branch"
 fi
 
@@ -138,6 +161,7 @@ fi
 # https://github.com/OWNER/NAME(.git), git@github.com:OWNER/NAME.git, or a proxy address ending /OWNER/NAME.
 u="${URL%/}"; u="${u%.git}"; NAME="${u##*/}"; rest="${u%/*}"; OWNER="${rest##*[/:]}"
 if [ "$ALL" = "yes" ]; then echo "push-check: $OWNER/$NAME, every commit in the history (changes nothing)"
+elif [ -n "$DEL" ]; then echo "push-check: $OWNER/$NAME, deleting branch $DEL"
 else echo "push-check: $OWNER/$NAME, branch $BRANCH"; fi
 
 # 1. org
@@ -147,6 +171,64 @@ for o in "${ORGS[@]}"; do
 done
 if [ "$org_ok" = "yes" ]; then pass "org: $OWNER is one of this side's"
 else fail "org: $OWNER isn't one of this side's ($(printf '%s ' "${ORGS[@]}" | sed 's/ $//')). Wrong repo or wrong side?"; fi
+
+# Deleting a branch: org (above), branch and merged, then the delete itself, pinned to the commit
+# checked here. Nothing new goes out, so the commit checks below don't apply.
+if [ -n "$DEL" ]; then
+  if ! REFS=$(git ls-remote --symref "$REMOTE" 2>/dev/null); then
+    fail "branch: couldn't reach $REMOTE, so nothing could be checked"
+    finish
+  fi
+  DEF=$(printf '%s\n' "$REFS" | awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2; exit }')
+  if [ -z "$DEF" ]; then fail "branch: couldn't tell which is $REMOTE's default branch"; finish; fi
+  if [ "$DEL" = "$DEF" ]; then fail "branch: $DEL is $REMOTE's default branch, which is never deleted here"; finish; fi
+  if ! printf '%s\n' "$REFS" | awk -v r="refs/heads/$DEL" '$2 == r { found = 1 } END { exit !found }'; then
+    fail "branch: there's no $DEL on $REMOTE"
+    finish
+  fi
+  D="refs/remotes/$REMOTE/$DEF"; B="refs/remotes/$REMOTE/$DEL"
+  if ! git fetch -q "$REMOTE" "+refs/heads/$DEF:$D" "+refs/heads/$DEL:$B" 2>/dev/null; then
+    fail "branch: couldn't fetch $DEL and $DEF from $REMOTE"
+    finish
+  fi
+  # A shallow clone may not reach back to where the branch started: fetch more history, once.
+  if ! git merge-base --is-ancestor "$B" "$D" 2>/dev/null && [ -z "$(git merge-base "$D" "$B" 2>/dev/null)" ] \
+     && [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+    git fetch -q --deepen=200 "$REMOTE" "+refs/heads/$DEF:$D" "+refs/heads/$DEL:$B" 2>/dev/null || true
+  fi
+  TIP=$(git rev-parse "$B^{commit}")
+  pass "branch: $DEL is on $REMOTE at $(git rev-parse --short "$TIP"), and isn't the default branch ($DEF)"
+
+  if git merge-base --is-ancestor "$TIP" "$D" 2>/dev/null; then
+    pass "merged: everything on $DEL is already on $DEF"
+  else
+    if [ -n "$(git merge-base "$D" "$TIP" 2>/dev/null)" ]; then
+      N=$(git rev-list --count "$D..$TIP")
+      what="$N commit(s) on $DEL aren't on $DEF"
+    else
+      N=0
+      what="couldn't tell what on $DEL is on $DEF (no shared history found in this clone)"
+    fi
+    if [ "$UNMERGED_OK" = "yes" ]; then pass "merged: $what; deleting anyway (--unmerged-ok)"
+    else fail "merged: $what. Show the owner, and add --unmerged-ok only once they say yes."; fi
+    if [ "$N" -gt 0 ]; then
+      git log --no-show-signature --format='%h %s' -n 5 "$D..$TIP" | while IFS= read -r l; do detail "$l"; done
+      [ "$N" -le 5 ] || detail "...and $((N - 5)) more"
+    fi
+  fi
+
+  if [ "$FAILS" -gt 0 ] || [ "$PUSH" = "no" ]; then finish; fi
+  # Every check passed: delete exactly what was checked. --force-with-lease refuses if the branch
+  # moved since the fetch. The guard hook sees a delete as an all-zero commit ID.
+  ZERO=$(printf '%s' "$TIP" | tr '0-9a-f' '0')
+  echo "push-check: PASS, deleting $REMOTE/$DEL"
+  if PUSH_CHECK_PASSED="$ZERO" git push -q --force-with-lease="refs/heads/$DEL:$TIP" "$REMOTE" ":refs/heads/$DEL"; then
+    echo "push-check: deleted (it was at $(git rev-parse --short "$TIP"))"
+    exit 0
+  fi
+  echo "push-check: the delete didn't go through (see git's message above), so nothing was deleted"
+  exit 1
+fi
 
 # 2. remote (not for --all)
 BASE=""; NEWBRANCH="no"

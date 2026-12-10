@@ -197,6 +197,73 @@ expect "--all, planted: an old commit by another account" 1 '^FAIL  author: 1 no
 expect "--all, planted: the other side's word in an old, removed file" 1 'old.txt:1: for Zorblat Trust'
 assert "--all: a local time zone in old history isn't flagged" [ "$(grep -c 'dates' "$T/out")" = 0 ]
 
+# --- --delete-branch ----------------------------------------------------------------------------
+# Remote ORG/br: main has 3 commits. "finished" is main's tip, "old" is 2 commits behind main,
+# "work" has 2 commits of its own, "side" starts at "old" and has 1 of its own.
+new_remote "$ORG/br"; seed "$ORG/br" "$OWNER"
+(cd "$T/seed" && git push -q origin main:refs/heads/old \
+  && git checkout -q -b work && echo 1 > w1.txt && git add -A && git commit -q --author="$OWNER" -m "Work one" \
+  && echo 2 > w2.txt && git add -A && git commit -q --author="$OWNER" -m "Work two" && git push -q origin work \
+  && git checkout -q -b side main && echo s > s.txt && git add -A && git commit -q --author="$OWNER" -m "Side" && git push -q origin side \
+  && git checkout -q main && echo m2 > m2.txt && git add -A && git commit -q --author="$OWNER" -m "Main two" \
+  && echo m3 > m3.txt && git add -A && git commit -q --author="$OWNER" -m "Main three" && git push -q origin main \
+  && git push -q origin main:refs/heads/finished)
+has_branch(){ git ls-remote -q origin "refs/heads/$1" | grep -q .; }
+no_branch(){ ! has_branch "$1"; }
+
+fresh "$ORG/br"; run --delete-branch finished
+expect "delete: a merged branch passes the check" 0 '^PASS  merged: everything on finished is already on main'
+assert "delete: the check alone deletes nothing" has_branch finished
+assert "delete: org, branch and merged, nothing else" [ "$(grep -c '^PASS' "$T/out")" = 3 ]
+
+run --delete-branch finished --push
+expect "delete: --push deletes a merged branch" 0 '^push-check: deleted \(it was at'
+assert "delete: the branch is gone" no_branch finished
+assert "delete: main is untouched" has_branch main
+
+fresh "$ORG/br"; run --delete-branch work --push
+expect "planted: deleting a branch with work not on main" 1 '^FAIL  merged: 2 commit\(s\) on work aren.t on main'
+expect "delete: the commits not on main are listed" 1 '^ +[0-9a-f]+ Work two$'
+assert "delete: a FAIL deletes nothing" has_branch work
+
+run --delete-branch work --unmerged-ok --push
+expect "delete: --unmerged-ok deletes it once okayed" 0 '^push-check: deleted'
+assert "delete: the okayed branch is gone" no_branch work
+
+fresh "$ORG/br"; run --delete-branch main --push
+expect "planted: deleting the default branch" 1 '^FAIL  branch: main is origin.s default branch'
+assert "delete: the default branch is still there" has_branch main
+
+run --delete-branch nope --push
+expect "planted: a branch that isn't there" 1 "^FAIL  branch: there's no nope on origin"
+
+git clone -q --bare "$T/remotes/$ORG/br.git" "$T/remotes/wrongorg/br.git"
+fresh "wrongorg/br"; run --delete-branch side --unmerged-ok --push
+expect "planted: deleting in the wrong org" 1 '^FAIL  org: wrongorg'
+assert "delete: nothing deleted in the wrong org" has_branch side
+
+fresh "$ORG/br" --depth 1; run --delete-branch old
+expect "delete: a shallow clone fetches enough to see a merged branch" 0 '^PASS  merged: everything on old is already on main'
+fresh "$ORG/br" --depth 1; run --delete-branch side
+expect "delete: a shallow clone counts the work not on main exactly" 1 '^FAIL  merged: 1 commit\(s\) on side'
+
+# The branch moves after the check but before the delete: a stand-in git pushes a new commit first.
+(cd "$T/seed" && git checkout -q -b race main && git push -q origin race && echo r > r.txt && git add -A && git commit -q --author="$OWNER" -m "Race")
+REALGIT=$(command -v git); mkdir -p "$T/racebin"
+cat > "$T/racebin/git" <<EOF
+#!/bin/sh
+case " \$* " in *" push "*) (cd "$T/seed" && "$REALGIT" push -q origin race) ;; esac
+exec "$REALGIT" "\$@"
+EOF
+chmod +x "$T/racebin/git"
+fresh "$ORG/br"; PATH="$T/racebin:$PATH" run --delete-branch race --push
+expect "planted: the branch moved during the check" 1 "the delete didn't go through"
+assert "delete: the moved branch is still there" has_branch race
+
+fresh "$ORG/br"; run --delete-branch old; git push -q origin :refs/heads/old > "$T/out" 2>&1; echo $? > "$T/code"
+expect "a plain git push --delete is blocked by the guard" 1 'Blocked: push with push-check.sh --push'
+assert "delete: the guarded branch is still there" has_branch old
+
 # --- the command itself -------------------------------------------------------------------------
 bash "$PC" --org "$ORG" --other "$OTHER1" --all --push > "$T/out" 2>&1; echo $? > "$T/code"
 expect "usage: --all with --push" 2 "can't be used with --push"
@@ -211,6 +278,16 @@ bash "$PC" --org "zorblat-trust" --other "$OTHER1" > "$T/out" 2>&1; echo $? > "$
 expect "usage: the sides mixed up" 2 'Check which side this is'
 bash "$PC" --help > "$T/out" 2>&1; echo $? > "$T/code"
 expect "--help shows how to use it" 0 'Usage:'
+run --delete-branch x1 --all
+expect "usage: --delete-branch with --all" 2 "can't be used with --all"
+run --delete-branch x1 --branch main
+expect "usage: --delete-branch with --branch" 2 'give only --delete-branch'
+run --unmerged-ok
+expect "usage: --unmerged-ok alone" 2 'only goes with --delete-branch'
+for v in "-x" "bad..name" "a b"; do
+  run --delete-branch "$v"
+  expect "usage: \"$v\" isn't a branch name" 2 "isn't a branch name"
+done
 
 echo
 echo "push-check tests: $OKS ok, $BADS wrong"
