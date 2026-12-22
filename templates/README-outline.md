@@ -1,7 +1,7 @@
 # REPLACE-ME app name
 
 <!--
-The shared README for an app repo: the same sections, in the same order, as Till Payday's and Study Coach's.
+The shared README for an app repo: the same sections, in the same order, for every app.
 Copy this file into the app repo as README.md, fill in every section from the app's own words, replace every
 REPLACE-ME until `grep -ni replace-me README.md` finds nothing, and delete these notes (everything between the
 comment marks). Every claim must match the app and CHANGELOG.md: no feature, setting or test result goes in
@@ -57,7 +57,7 @@ Open **selftest.html** in any browser (the app's About screen links to it) and t
 
 ## Privacy
 
-<!-- The app's own privacy list from About, plus the honest promise (app-new-project Part 6). A live-data app
+<!-- The app's own privacy list from About, plus the honest promise (app-builder Part 6). A live-data app
      says exactly what the phone asks its data source for, credits the source the way its terms ask, and adds
      a "not affiliated" note. Keep the GitHub Pages line. -->
 - No accounts, ads, analytics or tracking.
