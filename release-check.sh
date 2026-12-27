@@ -59,12 +59,36 @@ else
 fi
 
 # ---- 2. Privacy lock up to date ----------------------------------------------
-LOCKED=()
-for f in "$APP"/*.html; do grep -q "Content-Security-Policy" "$f" && grep -q "sha256-" "$f" && LOCKED+=("$f"); done
-if [ ${#LOCKED[@]} -eq 0 ]; then
-  fail "privacy lock: no page has a CSP with script fingerprints"
+# A page counts as locked when its CSP lists script fingerprints, or allows no scripts at all (script-src 'none').
+# index.html has to be locked itself, so a locked 404.html or selftest.html can't stand in for it.
+# Prints yes when the page's real CSP tag (not one in a comment) says exactly script-src 'none'
+no_scripts() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+page = re.sub(r"<!--.*?-->", "", open(sys.argv[1], encoding="utf-8").read(), flags=re.S)
+tags = [t for t in re.findall(r"<meta\b[^>]*>", page, re.I) if re.search(r"http-equiv\s*=\s*[\"']?Content-Security-Policy\b(?!-)", t, re.I)]
+if any(re.search(r"[\";\s]script-src\s+'none'\s*[;\"]", t) for t in tags):
+    print("yes")
+PY
+}
+LOCKED=(); NAMES=(); FILES_BLOCKED=(); INDEX_LOCKED=""
+for f in "$APP"/*.html; do
+  name="$(basename "$f")"
+  if grep -q "Content-Security-Policy" "$f" && grep -q "sha256-" "$f"; then
+    LOCKED+=("$f"); NAMES+=("$name")
+  elif [ "$(no_scripts "$f")" = yes ]; then
+    LOCKED+=("$f"); NAMES+=("$name with no scripts allowed")
+    # lock.py skips script files, but this lock would block them
+    tr '\n' ' ' <"$f" | grep -qiE '<script[[:space:]/][^>]*src[[:space:]]*=' && FILES_BLOCKED+=("$name")
+  else continue; fi
+  [ "$name" = index.html ] && INDEX_LOCKED=1
+done
+if [ -z "$INDEX_LOCKED" ]; then
+  fail "privacy lock: index.html has no CSP with script fingerprints or script-src 'none'"
+elif [ ${#FILES_BLOCKED[@]} -gt 0 ]; then
+  fail "privacy lock: script-src 'none' blocks a script file the page loads" "$(printf '%s\n' "${FILES_BLOCKED[@]}")"
 elif python3 -I "$TK/lock.py" --check "${LOCKED[@]}" >"$LOGS/lock.txt" 2>&1; then
-  pass "privacy lock up to date ($(for f in "${LOCKED[@]}"; do basename "$f"; done | paste -sd, - | sed 's/,/, /g'))"
+  pass "privacy lock up to date ($(printf '%s\n' "${NAMES[@]}" | paste -sd, - | sed 's/,/, /g'))"
 else
   fail "privacy lock out of date (run lock.py or the rebuild step)" "$(grep -v 'up to date' "$LOGS/lock.txt" | sed "s#$APP/##")"
 fi
