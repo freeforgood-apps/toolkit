@@ -3,12 +3,15 @@ Usage: python3 lock.py index.html [more.html]   (updates the files in place; run
        python3 lock.py --check index.html [more.html]   (changes nothing; exits 1 if any lock is out of date)"""
 import base64, hashlib, re, sys
 
-SCRIPT = re.compile(r"<script>(.*?)</script>", re.S)  # inline scripts are written as a plain <script>
+# Finds a script tag however it's written (capitals, spaces, attributes), the way a browser does
+SCRIPT = re.compile(r"<script(?=[\s/>])([^>]*)>(.*?)</script(?=[\s/>])[^>]*>", re.S | re.I)
+# A script loaded from a file (src) or a block of JSON data needs no fingerprint
+NOT_INLINE = re.compile(r"""(?:^|[\s/"'])(?:src\s*=|type\s*=\s*["']?[^"'\s>]*json)""", re.I)
 CSP_SCRIPTS = re.compile(r"(script-src )[^;\"]*")
 
 def lock(html):
-    prints = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
-              for m in SCRIPT.finditer(html)]
+    prints = ["'sha256-%s'" % base64.b64encode(hashlib.sha256(m.group(2).encode("utf-8")).digest()).decode()
+              for m in SCRIPT.finditer(html) if not NOT_INLINE.search(m.group(1))]
     new, n = CSP_SCRIPTS.subn(lambda m: m.group(1) + (" ".join(prints) or "'none'"), html, count=1)
     if n != 1:
         sys.exit("No script-src found in the privacy lock.")
