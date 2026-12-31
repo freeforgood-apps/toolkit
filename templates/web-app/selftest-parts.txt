@@ -1,0 +1,283 @@
+<!-- The self-test's own parts. rebuild.py joins these with index.html to make selftest.html. Edit here, never in selftest.html. -->
+<!-- part: head -->
+<meta name="robots" content="noindex">
+<style>
+body:not(.st-on)>:not(#st){display:none}
+#st{padding-top:calc(22px + env(safe-area-inset-top,0px));padding-bottom:22px;display:grid;gap:14px;justify-items:start}
+#st h1{font-size:2rem;font-weight:800;line-height:1.1;letter-spacing:-.02em}
+#st p{max-width:62ch}
+#st-now{font-weight:700}
+#st-now:empty{display:none}
+#st .go{display:flex;flex-wrap:wrap;gap:10px}
+#st button{min-height:44px}
+#st a{display:inline-flex;align-items:center;min-height:44px;color:var(--ink,CanvasText);font-weight:650}
+#st a.btn{color:var(--ink,CanvasText);text-decoration:none}
+#st-out{display:grid;gap:10px;width:100%}
+#st-out[hidden]{display:none}
+#st-out label{font-weight:700}
+#st-sum{box-sizing:border-box;width:100%;height:320px;font:16px/1.45 ui-monospace,Menlo,Consolas,monospace;color:var(--ink,CanvasText);background:var(--card,Canvas);border:1.5px solid var(--line,GrayText);border-radius:12px;padding:12px}
+</style>
+<!-- part: panel -->
+<main id="st" class="wrap">
+  <h1>REPLACE-ME self-test</h1>
+  <p>This runs the whole app by itself to check that everything works on your device. It takes less than a minute, and the screen will flicker while it works. Keep this page open until it’s done.</p>
+  <p>It uses its own practice storage, so your real REPLACE-ME (what people save) and backups aren’t touched.</p>
+  <div class="go"><button class="btn" id="st-go" type="button">Run self-test</button><a href="./" id="st-back">Back to REPLACE-ME</a></div>
+  <p id="st-now" role="status"></p>
+  <div id="st-out" hidden>
+    <label for="st-sum">Report</label>
+    <textarea id="st-sum" readonly spellcheck="false"></textarea>
+    <p>The report has the test results, your browser’s name and your screen size. It has nothing you’ve typed into the app. It’s only sent if you send it.</p>
+    <div class="go"><button class="btn plain" id="st-copy" type="button">Copy the report</button><a class="btn plain" id="st-mail" href="./">Email the report</a></div>
+  </div>
+</main>
+<!-- part: script -->
+<script>
+// ---- self-test ----
+// Runs after the app's own script, on the app's real screens and functions, with KEY set to practice storage.
+// From the app's script it needs KEY, APP_VERSION and FEEDBACK (the email address), plus whatever "your app" below uses.
+(() => {
+
+// ---- your app: fill in this part, and only this part ----
+// Helpers to use here: tap(id or element), type(id or element, text), labelled('Start of an aria-label'), say(id), shown(element),
+// ok('what works', true or false), same('what works', got, wanted), await wait(ms), await until(test, ms), wipe(), withStandIns(...).
+
+// The same list as FILES in sw.js.
+const FILES = ['./', 'selftest.html', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
+// Everything the app saves, as text, now and when it's brand new.
+const all = () => JSON.stringify(state);
+const empty = () => JSON.stringify(fresh());
+// What closing and opening the app does: forget what's in memory, load from storage, draw the screen.
+function reopen() { state = fresh(); load(); render(); }
+// Goes to the first screen.
+function home() { REPLACE-ME }
+// Fills the app with a bit of everything it can save, awkward text included (emoji, quotes, the longest names allowed), then saves and draws it.
+function fillUp() { REPLACE-ME }
+// Types text into the app the way a person would, and ends on a screen that shows it.
+function addTyped(text) { REPLACE-ME }
+// One small change a person could make, that saves.
+function change() { REPLACE-ME }
+// What's wrong with the saved data: '', 'damaged' or 'newer'. For a small tool or game that just starts over, use: const problem = null;
+const problem = () => held;
+// Every screen and dialog, by name, and how to open it by tapping. Call the About screen 'About', so its version gets checked.
+const SCREENS = [
+  ['REPLACE-ME', () => tap('REPLACE-ME')],
+  ['About', () => tap('openAbout')],
+];
+// Links inside text can be small. These can't: buttons that are really links, by CSS selector.
+const LINK_BUTTONS = '.addr';
+// False only if the app has no dates. True needs localDay, dayPlus, dayNumber, dayName and isDay from the app.
+const HAS_DATES = true;
+// Runs once at the start, like telling the app not to ask the browser to keep the practice storage.
+function before() {}
+// The app's own steps, each starting with wipe(). Work out what's right by hand, never by calling the function being tested.
+const APP_STEPS = [
+['REPLACE-ME: the main things people do', () => {
+  wipe();
+}],
+['REPLACE-ME: the math, done a second way', () => {
+}],
+// Apps with backups: a file and a code both hold everything (withStandIns), closing the share sheet doesn't count, deleting and
+// restoring need a second tap, half a code, another app's and a newer backup are refused and change nothing, and an old one still works.
+['REPLACE-ME: backups', async () => {
+}],
+// One copy a day, only 3 kept, today's is from before today's first change, and going back needs a second tap.
+['REPLACE-ME: automatic copies and backup reminders', () => {
+}],
+];
+// ---- end of your app ----
+
+// Everything from here down is the same in every app. Fix it in the toolkit first, then copy it here.
+const byId = id => document.getElementById(id);
+const steps = [], errors = [];
+let now = null, running = false;
+const ok = (name, good, detail = '') => { now.n++; if (!good) now.bad.push(name + (detail === '' ? '' : ' (' + String(detail).slice(0, 160) + ')')); };
+const same = (name, got, want) => ok(name, JSON.stringify(got) === JSON.stringify(want), 'got ' + JSON.stringify(got) + ', wanted ' + JSON.stringify(want));
+const wait = ms => new Promise(done => setTimeout(done, ms));
+async function until(test, ms) { for (const end = Date.now() + ms; Date.now() < end; await wait(60)) if (await test()) return true; return !!(await test()); }
+
+// ---- tapping and typing like a person ----
+const shown = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
+function tap(target) {
+  const e = typeof target === 'string' ? byId(target) : target;
+  if (!e) throw new Error('Nothing to tap: ' + target);
+  if (!shown(e)) throw new Error('Can’t see it to tap it: ' + (e.id || e.textContent));
+  e.click();
+}
+function type(target, text) {
+  const e = typeof target === 'string' ? byId(target) : target;
+  if (!e) throw new Error('Nowhere to type: ' + target);
+  e.focus(); e.value = text;
+  for (const kind of ['input', 'change']) e.dispatchEvent(new Event(kind, {bubbles:true}));
+  e.blur();
+}
+const say = id => (byId(id) || {textContent:''}).textContent;
+const labelled = start => [...document.querySelectorAll('[aria-label]')].find(e => !e.closest('#st') && e.getAttribute('aria-label').startsWith(start));
+const openDialog = () => [...document.querySelectorAll('dialog[open]')].pop();
+const closeDialog = () => { for (let d; (d = openDialog());) d.close(); };
+const practice = () => Object.keys(localStorage).filter(k => k.startsWith(KEY));
+const others = () => JSON.stringify(Object.keys(localStorage).filter(k => !k.startsWith(KEY)).sort().map(k => [k, localStorage.getItem(k)]));
+function wipe() { closeDialog(); for (const k of practice()) localStorage.removeItem(k); reopen(); home(); }
+// Stand-ins, so a test never opens the share sheet, saves a file or changes your clipboard. They write down what the app did:
+// swap.file (shared), swap.down (downloaded file's name), swap.code (copied). Set swap.cancel, swap.noShare or swap.refuse to make one fail.
+async function withStandIns(test) {
+  const swap = {}, had = {};
+  const stand = (name, value) => { had[name] = Object.getOwnPropertyDescriptor(navigator, name); Object.defineProperty(navigator, name, {value, configurable:true}); };
+  try {
+    stand('clipboard', {writeText:async t => { if (swap.refuse) throw new Error('no'); swap.code = t; }});
+    stand('canShare', () => !swap.noShare);
+    stand('share', async d => { if (swap.cancel) throw new DOMException('closed', 'AbortError'); swap.file = d.files[0]; });
+    HTMLAnchorElement.prototype.click = function () { swap.down = this.download; };
+    await test(swap);
+  } finally {
+    for (const n in had) { delete navigator[n]; if (had[n]) Object.defineProperty(navigator, n, had[n]); }
+    delete HTMLAnchorElement.prototype.click;
+  }
+  return swap;
+}
+
+// ---- the steps every app has ----
+const STEPS = [
+['Opening the app for the first time', () => {
+  wipe();
+  same('starts empty', all(), empty());
+}],
+...APP_STEPS,
+['Saving on this device', () => {
+  fillUp(); const full = all();
+  ok('there’s something to save', full !== empty());
+  closeDialog(); reopen(); same('everything is still there after closing', all(), full);
+  if (!problem) {
+    localStorage.setItem(KEY, '{broken'); reopen(); same('damaged data starts over instead of breaking the app', all(), empty());
+    return;
+  }
+  for (const [text, why] of [['{broken', 'damaged'], ['{"v":99}', 'newer']]) {
+    localStorage.setItem(KEY, text); closeDialog(); reopen();
+    same(why + ' data is noticed', problem(), why);
+    try { change(); } catch {} // it's fine if the app won't let you
+    same(why + ' data isn’t saved over', localStorage.getItem(KEY), text);
+    same(why + ' data is set aside', localStorage.getItem(KEY + '-damaged'), text);
+  }
+}],
+['Dates', () => {
+  if (!HAS_DATES) { now.skip = 'this app has no dates'; return; }
+  // A second calendar, worked out without the browser's date tools.
+  const leap = y => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0), long = (y, m) => [31, leap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+  const iso = (y, m, d) => y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+  const next = (y, m, d) => d < long(y, m) ? iso(y, m, d + 1) : m < 12 ? iso(y, m + 1, 1) : iso(y + 1, 1, 1);
+  const week = (y, m, d) => { const t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4], z = m < 3 ? y - 1 : y; return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][(z + Math.floor(z / 4) - Math.floor(z / 100) + Math.floor(z / 400) + t[m - 1] + d) % 7]; };
+  const days = [];
+  for (const y of [2026, 2027, 2028]) for (let m = 1; m <= 12; m++) days.push([y, m, 1], [y, m, long(y, m)]);
+  days.push([2028, 2, 28], [2032, 2, 29]);
+  // The days clocks change, or the day after, in the US, Europe, Australia, Chile and Lord Howe Island.
+  for (const d of [[2026, 3, 8], [2026, 11, 2], [2027, 3, 14], [2027, 11, 7], [2028, 3, 12], [2028, 11, 5], [2027, 3, 28], [2027, 10, 30], [2028, 3, 26], [2028, 10, 29], [2027, 4, 4], [2027, 10, 3], [2028, 4, 2], [2028, 10, 2], [2027, 4, 5], [2027, 9, 5], [2028, 4, 3], [2028, 9, 3], [2027, 9, 6], [2028, 9, 4]]) days.push(d);
+  same('dates checked', new Set(days.map(d => iso(...d))).size, 94);
+  const wrong = {next:'', name:'', phone:'', bad:''};
+  for (const [y, m, d] of days) {
+    const day = iso(y, m, d);
+    if (dayPlus(day, 1) !== next(y, m, d) || dayPlus(next(y, m, d), -1) !== day || dayNumber(next(y, m, d)) - dayNumber(day) !== 1) wrong.next = wrong.next || day;
+    if (!dayName(day).startsWith(week(y, m, d) + ', ') || !dayName(day).endsWith(' ' + d)) wrong.name = wrong.name || day + ' ' + dayName(day);
+    if (localDay(new Date(y, m - 1, d, 3, 30)) !== day || localDay(new Date(y, m - 1, d, 23, 59, 59)) !== day) wrong.phone = wrong.phone || day;
+    if (!isDay(day) || isDay(iso(y, m, long(y, m) + 1))) wrong.bad = wrong.bad || day;
+  }
+  same('the next day and the day before', wrong.next, ''); same('names of days', wrong.name, '');
+  same('today, by this device’s clock', wrong.phone, ''); same('days that don’t exist are refused', wrong.bad, '');
+}],
+['Typed text stays text', async () => {
+  wipe(); const nasty = '<img src=x onerror=stRan=1>';
+  addTyped(nasty); await wait(50);
+  const parts = () => [...document.body.children].filter(e => e.id !== 'st' && e.tagName !== 'SCRIPT');
+  ok('it shows just as typed', parts().some(e => e.textContent.includes(nasty)));
+  ok('it never turns into code', !parts().some(e => e.matches('img[src="x"]') || e.querySelector('img[src="x"]')) && !('stRan' in window));
+}],
+['Fits this screen', () => {
+  fillUp();
+  const look = where => {
+    const wide = document.documentElement.clientWidth, d = openDialog(), top = d || document.body, name = e => (e.getAttribute('aria-label') || e.textContent || e.id || e.tagName).trim().slice(0, 30);
+    const seen = [...top.querySelectorAll('*')].filter(e => !e.closest('.vh, #st') && !e.parentElement.closest('svg') && shown(e));
+    const out = seen.find(e => { const r = e.getBoundingClientRect(); return r.right > wide + 1 || r.left < -1; });
+    ok(where + ': nothing runs off the side', !out && document.documentElement.scrollWidth <= wide + 1 && (!d || d.scrollWidth <= d.clientWidth + 1), out ? name(out) : 'scrolls sideways');
+    const small = seen.filter(e => e.matches('button, a[href], input, select, textarea, summary, label.btn, label.tick') && !(e.tagName === 'A' && e.closest('p, li') && !e.closest(LINK_BUTTONS)) && !['checkbox', 'radio', 'file'].includes(e.type)).find(e => { const r = e.getBoundingClientRect(); return r.width < 43.5 || r.height < 43.5; });
+    ok(where + ': buttons are big enough to tap', !small, small && name(small));
+    const tiny = seen.filter(e => e.matches('input:not([type=checkbox]):not([type=radio]), select, textarea')).find(e => parseFloat(getComputedStyle(e).fontSize) < 16);
+    ok(where + ': boxes don’t make the screen zoom', !tiny, tiny && name(tiny));
+    // For people using a keyboard: it scrolls far enough that a bar stuck to the bottom never covers the button in use.
+    const bar = seen.find(e => ['fixed', 'sticky'].includes(getComputedStyle(e).position) && e.matches(d ? '.row' : 'nav') && getComputedStyle(e).bottom === '0px');
+    if (bar && seen.some(e => !bar.contains(e) && e.matches('button, a[href], input, select, textarea, summary, [tabindex="0"]'))) ok(where + ': the bottom bar can’t cover the button in use', parseFloat(getComputedStyle(d || document.documentElement).scrollPaddingBottom) >= bar.getBoundingClientRect().height);
+    if (where === 'About') ok('About shows this version', top.textContent.includes('Version ' + APP_VERSION));
+  };
+  for (const [name, open] of SCREENS) { closeDialog(); open(); look(name); }
+  ok('About was checked', SCREENS.some(([name]) => name === 'About'));
+}],
+['Privacy lock', async () => {
+  const lock = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+  ok('it’s on', lock.startsWith("default-src 'none'; script-src 'sha256-") && lock.includes("connect-src 'none'") && !/script-src[^;]*unsafe/.test(lock));
+  let sent = false; try { await fetch('manifest.webmanifest'); sent = true; } catch {}
+  ok('the app can’t send or fetch anything', !sent);
+  const s = document.createElement('script'); s.textContent = 'window.stRan = 1'; document.body.append(s); s.remove();
+  ok('code that isn’t the app’s can’t run', !('stRan' in window));
+  const from = performance.getEntriesByType('resource').map(r => r.name).filter(u => /^https?:/.test(u) && new URL(u).origin !== location.origin);
+  same('nothing came from another website', from, []);
+}],
+['Works offline', async () => {
+  if (!('serviceWorker' in navigator) || !('caches' in window)) { now.skip = 'this browser or address doesn’t offer it'; return; }
+  const name = KEY.replace(/selftest-v\d+$/, '') + APP_VERSION;
+  let reg = null; try { reg = await navigator.serviceWorker.getRegistration() || await navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}); } catch {}
+  if (!reg) { now.skip = 'this browser didn’t allow it, maybe because of private browsing'; return; }
+  const missing = async () => { if (!await caches.has(name)) return FILES; const c = await caches.open(name), out = []; for (const f of FILES) if (!await c.match(f)) out.push(f); return out; };
+  await until(async () => !(await missing()).length && reg.active, 25000);
+  same('every file is saved for offline', await missing(), []);
+  ok('the offline helper is running', !!reg.active);
+  for (const f of ['./', 'selftest.html']) { const hit = await caches.has(name) && await (await caches.open(name)).match(f); ok(f + ' saved is this version', !!hit && (await hit.text()).includes('APP_VERSION = "' + APP_VERSION + '"')); }
+}],
+];
+
+// ---- running it and the report ----
+function canStore() { try { localStorage.setItem(KEY + '-try', '1'); const good = localStorage.getItem(KEY + '-try') === '1'; localStorage.removeItem(KEY + '-try'); return good; } catch { return false; } }
+function report() {
+  const bad = steps.reduce((t, s) => t + s.bad.length, 0), n = steps.reduce((t, s) => t + s.n, 0);
+  return [(bad ? 'FAILED' : 'PASSED') + ' · ' + document.title.replace(/ self-test$/, '') + ' ' + APP_VERSION + ' · ' + n + ' checks' + (bad ? ', ' + bad + ' failed' : ''),
+    new Date().toLocaleDateString('en-US', {weekday:'short', month:'short', day:'numeric', year:'numeric'}) + ' · ' + innerWidth + ' × ' + innerHeight + ' · ' + (matchMedia('(display-mode: standalone)').matches || navigator.standalone === true ? 'Home Screen or installed app' : 'browser tab') + ' · ' + (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+    navigator.userAgent, '',
+    ...steps.flatMap(s => [(s.bad.length ? '✗ ' : s.skip ? '– ' : '✓ ') + s.name + (s.skip ? ': skipped, ' + s.skip : ' (' + s.n + ')'), ...s.bad.map(b => '    ✗ ' + b)])].join('\n');
+}
+async function run() {
+  if (running) return;
+  running = true; steps.length = 0; errors.length = 0;
+  byId('st-go').setAttribute('aria-disabled', 'true'); byId('st-out').hidden = true; byId('st-sum').value = '';
+  const begin = name => { now = {name, n:0, bad:[], skip:''}; steps.push(now); };
+  if (!KEY.includes('-selftest-')) { begin('Practice storage'); ok('the self-test has its own storage', false, 'rebuild.py didn’t set it, so nothing was run'); }
+  else if (!canStore()) { begin('Saving on this device'); ok('this browser lets the app save', false, 'private browsing or full storage'); }
+  else {
+    const mine = others();
+    document.body.classList.add('st-on');
+    try { before(); } catch (e) { errors.push(e.message); }
+    for (const [i, [name, step]] of STEPS.entries()) {
+      begin(name); byId('st-now').textContent = 'Step ' + (i + 1) + ' of ' + STEPS.length + ': ' + name;
+      await wait(40);
+      try { await step(); } catch (e) { ok('the step finished', false, e.message); }
+      if (!now.n && !now.skip) ok('the step checks something', false, 'it’s empty');
+      closeDialog();
+    }
+    begin('Your real things'); same('nothing else on this device changed', others() === mine, true);
+    same('no errors along the way', errors, []);
+    try { wipe(); for (const k of practice()) localStorage.removeItem(k); } catch {}
+    same('practice storage is cleaned up', practice(), []);
+    document.body.classList.remove('st-on');
+  }
+  const text = report(), good = text.startsWith('PASSED');
+  byId('st-mail').href = 'mailto:' + FEEDBACK + '?subject=' + encodeURIComponent('Self-test report, ' + APP_VERSION) + '&body=' + encodeURIComponent(text);
+  byId('st-out').hidden = false; byId('st-sum').value = text;
+  byId('st-now').textContent = good ? 'Passed. Everything works on this device.' : 'Failed. Something didn’t work. Please send the report so it can be fixed.';
+  byId('st-go').removeAttribute('aria-disabled'); byId('st-go').textContent = 'Run it again';
+  running = false; scrollTo(0, 0); byId('st-go').focus({preventScroll:true});
+}
+addEventListener('error', e => { if (running) errors.push(e.message || 'an error'); });
+addEventListener('unhandledrejection', e => { if (running) errors.push(String(e.reason && e.reason.message || e.reason)); });
+byId('st-go').addEventListener('click', run);
+byId('st-copy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(byId('st-sum').value); byId('st-now').textContent = 'Report copied.'; }
+  catch { byId('st-sum').focus(); byId('st-sum').select(); byId('st-now').textContent = 'Copying didn’t work here. The report is selected, so copy it yourself.'; }
+});
+})();
+</script>

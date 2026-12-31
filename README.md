@@ -40,7 +40,26 @@ python3 -m http.server 8770 --bind 127.0.0.1
 | `templates/gitignore` | Baseline `.gitignore` (keys, env files, build output). |
 | `templates/SECURITY.md` | Baseline `SECURITY.md` for an app repo. |
 | `templates/README-outline.md` | The shared `README.md` for an app repo: the same sections, in the same order, for every app. Copy it in as `README.md`, fill each section from the app's own words and `CHANGELOG.md`, replace every `REPLACE-ME` until `grep -ni replace-me README.md` finds nothing, and delete the `<!-- -->` notes. |
+| `templates/web-app/` | Three files for a new web app (project types 1 and 2), from Pot & Penny 1.0.0: `rebuild.py` (refreshes the privacy lock, builds `selftest.html`, sets the version everywhere), `sw.js` (offline use) and `selftest-parts.txt` (the self-test's own parts). See **Using the web app templates** below. |
 | `templates/cloudflare-site/` | A starter for a site of mine on Cloudflare Workers (project type 10, cloudflare-basics): `wrangler.jsonc` (workers.dev on, `preview_urls` off, both written out), `package.json` and `package-lock.json` with wrangler pinned, `public/` with a locked `index.html`, `404.html`, `accessibility.html`, `style.css` and `_headers`, a `gitignore`, and the Tag new versions workflow reading `public/index.html`. To use it, copy the folder's contents (dot folders too) into the new repo, rename `gitignore` to `.gitignore`, replace every `REPLACE-ME` until `grep -rni replace-me . --exclude-dir=node_modules` finds nothing (the `-i` matters: the names in `wrangler.jsonc`, `package.json` and `package-lock.json` have to be lowercase, so they read `replace-me`), and run `lock.py` on any page whose script changes. |
+
+### Using the web app templates
+
+1. Copy the three files next to the app's `index.html`. In `rebuild.py` and `sw.js`, replace every `REPLACE-ME` with the app's folder name.
+2. In `selftest-parts.txt`, fill in the panel's words and the part marked **your app**: how to open, fill and change the app, its screens, and its own steps. Everything below that part is the same in every app, so fix it here first, then copy it over.
+3. Make `FILES` in `sw.js` and in `selftest-parts.txt` list the same files, and make sure they all exist: one missing file stops offline use from being set up at all.
+4. Run `python3 -I rebuild.py`. It stops, changing nothing, while any `REPLACE-ME` is left in `index.html`, `sw.js` or `selftest-parts.txt`. An app step that checks nothing fails the self-test, so an empty one can't slip through.
+
+`index.html` needs these, written exactly this way (`<app>` is the folder name):
+
+- `const APP_VERSION = "X.Y.Z";` with double quotes, `const KEY = '<app>-v1';` with single quotes, and `const FEEDBACK = '...';` (the email address)
+- the privacy lock from `templates/privacy-lock.html`, one `<title>`, and `<body>` alone on its line
+- the install tags (manifest, icons, Apple tags) between `<!-- install -->` and `<!-- end install -->`, each comment on its own line
+- `navigator.serviceWorker.register('sw.js', {updateViaCache:'none'})`
+- for damaged or newer saved data: set it aside under `KEY + '-damaged'`, and save nothing until the person chooses
+- for dates: `localDay`, `dayPlus`, `dayNumber`, `dayName` and `isDay`, or `HAS_DATES = false` in the self-test
+
+`sw.js` starts its cache name with `<app>-`, so an app's folder name can't be the start of another app's name plus a hyphen (`notes` and `notes-plus` would clear each other's offline files). A live-data app also needs its data file network-first in `sw.js`, and its own version of the self-test's Privacy lock step, which expects `connect-src 'none'`.
 
 ## Versions
 
@@ -65,5 +84,7 @@ Then functions whose `( ... )` wraps onto more lines: before, the lines after a 
 The other tools were tested on Till Payday 1.1.6: self-test passed at all three sizes (286 checks each), accessibility check found nothing, and `lock.py` left the live files unchanged.
 
 `lock.py` has its own tests: `bash tests/lock.test.sh` (no network, no Chrome) runs 24 checks on made-up pages, with the expected fingerprints worked out by openssl. Until Dec 2026 it only saw a plain `<script>` and `</script>`, so a script written any other way (`type="module"`, `</script >`, capitals) was left out: the browser blocked it, but `--check` still said "up to date". GitHub's code scanning flagged the pattern ("Bad HTML filtering regexp"), and CodeQL finds nothing on the fixed version. In headless Chrome, all 24 ways of writing a page that were tried now run every script they should (the earlier version blocked 8 of the first 19), and every page that already worked kept the same fingerprints. Eight bugs planted on purpose in copies of the script were each caught.
+
+`templates/web-app/` has its own test: `bash tests/web-app.test.sh` (no network, about 3 minutes) builds a small made-up app (`tests/web-app-demo/`) from the templates and runs 35 checks: `rebuild.py` and its refusals, then, in headless Chrome, `release-check.sh` (self-test at three sizes, accessibility on both pages and two dialogs), opening with no connection, on a stuck one and when the site is broken, updating, leaving another app's files alone, and five bugs planted in the app that the self-test has to catch. Without Chrome or the npm step, the browser part says SKIP. Eight more bugs planted by hand (a file missing from `sw.js`, an empty step, another app's storage touched, an error in the background, damaged data not noticed, the lock opened, a wrong version on About, a screen too wide) were each caught. On a copy of Pot & Penny 1.0.0, the template `rebuild.py` built the same `selftest.html` byte for byte, apart from one search description line it no longer takes out. With the template `sw.js` and self-test plus the app's own steps, the copy ran 145 checks at each size (136 in the original). They found one near miss at 320px (a dialog's button row 1px taller than the room left for it, with nothing really hidden), and all passed once that number was raised in the copy. Not run on a real iPhone.
 
 `templates/cloudflare-site/` has its own test: `bash tests/cloudflare-site.test.sh` (no network) checks its settings, pinned versions, lock, headers and pages, and that it stays in step with the other templates. Nine mistakes planted on purpose (preview URLs on, a loose wrangler version, a stale lock, a missing ignore line, the wrong tag path, versions out of step, zoom blocked, broad workflow permissions, a page allowed to fetch) were each caught. The starter itself was tested with wrangler 4.176.2: `wrangler deploy --dry-run` read its 5 files with no bindings, `wrangler dev` served every page (a missing page got `404.html` with a 404 status, and all four headers were on every response), and `release-check.sh public` passed, with the accessibility checker clean on all three pages at 4 sizes in light and dark.

@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-REFRESHED-BY-LOCK'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src data:; connect-src 'none'; manifest-src 'self'; worker-src 'self'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; media-src 'none'">
+<meta name="referrer" content="no-referrer">
+<!-- install -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<!-- end install -->
+<title>Demo &amp; Notes</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#1d2a20,#f3eee0);--card:light-dark(#fff,#1e2921);--line:light-dark(#6a6a55,#9aa897)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:light-dark(#fbf3e2,#141c16);color:var(--ink);font:17px/1.5 system-ui,sans-serif}
+[hidden]{display:none!important}
+.wrap{max-width:700px;margin:0 auto;padding:0 16px}
+button{font:inherit;color:var(--ink);background:var(--card);border:1.5px solid var(--line);border-radius:10px;min-height:44px;min-width:44px;padding:8px 14px}
+input,textarea{display:block;width:100%;min-height:44px;font:inherit;color:var(--ink);background:var(--card);border:1.5px solid var(--line);border-radius:10px;padding:8px}
+li,p,h1,h2{overflow-wrap:anywhere}
+li button{display:block}
+dialog .row{position:sticky;bottom:0;background:var(--card);padding:10px 0}
+dialog{scroll-padding-bottom:84px;color:var(--ink);background:var(--card);width:min(500px,94vw)}
+</style>
+</head>
+<body>
+<main class="wrap" id="main">
+  <h1>Demo &amp; Notes</h1>
+  <p id="hold" role="status" hidden></p>
+  <form id="form"><label for="note">New note</label><input id="note" maxlength="80"><button id="add">Add</button></form>
+  <ul id="notes"></ul>
+  <button id="openBk" type="button">Backups</button>
+  <button id="openAbout" type="button">About this app</button>
+</main>
+<dialog id="dlg" aria-labelledby="dh"></dialog>
+<script>
+// A made-up app, only for testing the web app templates (tests/web-app.test.sh). Never published.
+const APP_VERSION = "1.0.0";
+const KEY = 'demo-app-v1';
+const FEEDBACK = 'someone@example.com';
+const $ = id => document.getElementById(id);
+const dayNumber = d => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 864e5;
+const isDay = d => typeof d === 'string' && /^20\d\d-\d\d-\d\d$/.test(d) && new Date(dayNumber(d) * 864e5).toISOString().slice(0, 10) === d;
+const localDay = (n = new Date()) => n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+const dayPlus = (d, n) => new Date((dayNumber(d) + n) * 864e5).toISOString().slice(0, 10);
+const dayName = d => new Intl.DateTimeFormat('en-US', {weekday:'short', month:'short', day:'numeric', timeZone:'UTC'}).format(dayNumber(d) * 864e5);
+const fresh = () => ({v:1, notes:[]});
+let state = fresh(), held = '';
+function read(text) {
+  let d; try { d = JSON.parse(text); } catch { return {problem:'damaged'}; }
+  if (d && d.v > 1) return {problem:'newer'};
+  if (!d || d.v !== 1 || !Array.isArray(d.notes)) return {problem:'damaged'};
+  return {state:{v:1, notes:d.notes.filter(n => n && typeof n.text === 'string' && isDay(n.day)).map(n => ({text:n.text.slice(0, 80), day:n.day}))}};
+}
+function load() {
+  const text = localStorage.getItem(KEY); held = '';
+  if (!text) { state = fresh(); return; }
+  const got = read(text);
+  state = got.state || fresh(); held = got.problem || '';
+  if (held) localStorage.setItem(KEY + '-damaged', text);
+}
+function save() { if (!held) localStorage.setItem(KEY, JSON.stringify(state)); }
+function el(tag, text, id) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (id) e.id = id; return e; }
+function button(text, id, act) { const b = el('button', text, id); b.type = 'button'; b.addEventListener('click', act); return b; }
+function render() {
+  $('hold').hidden = !held; $('hold').textContent = held && 'Your saved data is ' + held + ', so nothing is being saved.';
+  $('notes').replaceChildren(...state.notes.map((n, i) => {
+    const li = el('li', n.text + ' (' + dayName(n.day) + ')'), b = button('Remove', '', () => { state.notes.splice(i, 1); save(); render(); });
+    b.setAttribute('aria-label', 'Remove ' + n.text); li.append(b); return li;
+  }));
+}
+function show(...parts) {
+  const row = el('div'); row.className = 'row'; row.append(button('Close', 'close', () => $('dlg').close()));
+  $('dlg').replaceChildren(...parts, row); if (!$('dlg').open) $('dlg').showModal();
+}
+const heading = text => el('h2', text, 'dh');
+async function saveFile() {
+  const file = new File([JSON.stringify(state)], 'demo-app-backup.json', {type:'application/json'});
+  if (navigator.canShare && navigator.canShare({files:[file]})) { try { await navigator.share({files:[file]}); $('said').textContent = 'Saved.'; } catch { $('said').textContent = 'No new backup.'; } return; }
+  const a = el('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); URL.revokeObjectURL(a.href);
+}
+async function copyCode() { try { await navigator.clipboard.writeText(JSON.stringify(state)); $('said').textContent = 'Copied.'; } catch { $('said').textContent = 'Copying didn’t work.'; } }
+$('openBk').addEventListener('click', () => show(heading('Backups'), button('Save a file', 'bk-save', saveFile), button('Copy a code', 'bk-copy', copyCode), Object.assign(el('p', '', 'said'), {role:'status'})));
+$('openAbout').addEventListener('click', () => show(heading('About'), el('p', 'Version ' + APP_VERSION)));
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('note').value.trim(); if (!text || held) return;
+  state.notes.push({text, day:localDay()}); $('note').value = ''; save(); render();
+});
+load(); render();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', {updateViaCache:'none'}).catch(() => {});
+</script>
+</body>
+</html>

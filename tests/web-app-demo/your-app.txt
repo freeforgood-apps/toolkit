@@ -1,0 +1,37 @@
+const FILES = ['./', 'selftest.html', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
+const all = () => JSON.stringify(state);
+const empty = () => JSON.stringify(fresh());
+function reopen() { state = fresh(); load(); render(); }
+function home() { scrollTo(0, 0); }
+function fillUp() { wipe(); state.notes = [{text:'Grandma’s "jalapeño" soup 🌶️', day:'2028-02-29'}, {text:'W'.repeat(80), day:localDay()}]; save(); render(); }
+function addTyped(text) { type('note', text); tap('add'); }
+function change() { addTyped('milk'); }
+const problem = () => held;
+const SCREENS = [
+  ['Notes', () => {}],
+  ['Backups', () => tap('openBk')],
+  ['About', () => tap('openAbout')],
+];
+const LINK_BUTTONS = '.addr';
+const HAS_DATES = true;
+function before() {}
+const APP_STEPS = [
+['Notes', () => {
+  wipe(); addTyped('milk'); addTyped('eggs');
+  same('two notes', document.querySelectorAll('#notes li').length, 2);
+  ok('dated today', say('notes').includes('milk (' + dayName(localDay()) + ')'));
+  tap(labelled('Remove milk')); ok('one comes off', !say('notes').includes('milk') && say('notes').includes('eggs'));
+}],
+['Backups', async () => {
+  fillUp(); const full = all(), real = navigator.clipboard;
+  const swap = await withStandIns(async swap => {
+    tap('openBk'); swap.cancel = true; tap('bk-save'); await wait(30); same('closing the share sheet', say('said'), 'No new backup.');
+    swap.cancel = false; tap('bk-save'); await until(() => swap.file, 2000); same('the file holds everything', await swap.file.text(), full);
+    swap.noShare = true; tap('bk-save'); await wait(30); same('without a share sheet it downloads', swap.down, 'demo-app-backup.json');
+    swap.refuse = true; tap('bk-copy'); await wait(30); same('if copying fails it says so', say('said'), 'Copying didn’t work.');
+    swap.refuse = false; tap('bk-copy'); await wait(30);
+  });
+  same('the code holds everything', swap.code, full);
+  ok('the stand-ins are put away', navigator.clipboard === real && !Object.hasOwn(HTMLAnchorElement.prototype, 'click'));
+}],
+];
