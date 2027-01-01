@@ -35,7 +35,9 @@
 #   remote      the remote branch has nothing this folder doesn't (nothing changed underneath)
 #   author      same name and email as the latest pushed commit not made by a bot, and that's
 #               a private GitHub noreply address
-#   committer   the default committer, and signed, so GitHub shows the commit as Verified (not with --all)
+#   committer   the default committer, and signed, so GitHub shows the commit as Verified (not with --all).
+#               A commit already on another branch of the remote is skipped here only: it can't be changed
+#               any more. Every other check still covers it.
 #   claude      no Claude links (chat, session, project, artifact or share links, or a Claude session line)
 #   other side  none of the --other words in the added lines, file names, messages, authors or committers
 #
@@ -302,14 +304,25 @@ fi
 if [ "$ALL" = "no" ]; then
   if [ -n "$COMMITTER" ]; then EXP_COMMITTER="$COMMITTER"
   else EXP_COMMITTER="$(git config user.name) <$(git config user.email)>"; fi
+  # Asked from the remote right now, never from this folder's own idea of its branches. Anything that
+  # can't be looked up here counts as new, so it still gets checked.
+  HEADS=""
+  for sha in $(git ls-remote --heads "$REMOTE" 2>/dev/null | cut -f1); do
+    if git cat-file -e "$sha^{commit}" 2>/dev/null; then HEADS="$HEADS $sha"; fi
+  done
+  # shellcheck disable=SC2086 # one word per commit, on purpose
+  FRESH=$(git rev-list --reverse "$RANGE" --not $HEADS 2>/dev/null) || FRESH="$COMMITS"
+  NFRESH=$(printf '%s\n' "$FRESH" | grep -c . || true)
+  SKIPPED=""
+  [ "$NFRESH" -eq "$N" ] || SKIPPED=" ($((N - NFRESH)) already on $REMOTE, not checked here)"
   bad=""
-  for c in $COMMITS; do
+  for c in $FRESH; do
     cm=$(git log -1 --format='%cn <%ce>' "$c")
     h=$(git rev-parse --short "$c")
     [ "$cm" = "$EXP_COMMITTER" ] || bad="$bad$h is committed by $cm$TAB"
     git cat-file commit "$c" | sed '/^$/q' | grep -q '^gpgsig' || bad="$bad$h isn't signed, so GitHub won't show it as Verified$TAB"
   done
-  if [ -z "$bad" ]; then pass "committer: all $N by $EXP_COMMITTER, signed"
+  if [ -z "$bad" ]; then pass "committer: all $NFRESH by $EXP_COMMITTER, signed$SKIPPED"
   else
     fail "committer: not the default committer, or not signed"
     printf '%s' "$bad" | tr "$TAB" '\n' | head -n 5 | while IFS= read -r l; do detail "$l"; done

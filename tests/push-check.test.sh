@@ -134,6 +134,22 @@ expect "planted: an unsigned commit" 1 "isn't signed"
 fresh; change a.txt "hi"; run --committer "Expected Committer <expected@example.invalid>"
 expect "--committer sets who the committer must be" 1 'is committed by Default Committer'
 
+# Commits already on another branch of the remote: skipped by the committer check, and only by it.
+new_remote "$ORG/two"; seed "$ORG/two" "$OWNER"
+fresh "$ORG/two"; git checkout -q -b old; echo x > a.txt; git add -A
+GIT_COMMITTER_NAME="Someone Else" git commit -q --author="$OWNER" -m "Mention $OTHER1"; PUSH_CHECK_PASSED=x git push -q --no-verify origin old
+fresh "$ORG/two"; git merge -q --ff-only origin/old; change b.txt "new"; run
+assert "already on the remote: the committer check skips it" grep -q '^PASS  committer: all 1 by .*(1 already on origin, not checked here)' "$T/out"
+expect "already on the remote: the other checks still cover it" 1 '^FAIL  other side'
+
+fresh "$ORG/two"; git merge -q --ff-only origin/old; echo y > c.txt; git add -A; GIT_COMMITTER_NAME="Third Person" git commit -q --author="$OWNER" -m "Update"; run
+expect "planted: a new wrong committer on top of one already there" 1 'is committed by Third Person'
+assert "only the new one is listed" [ "$(grep -c 'is committed by' "$T/out")" = 1 ]
+
+fresh "$ORG/two"; echo x > a.txt; git add -A; GIT_COMMITTER_NAME="Someone Else" git commit -q --author="$OWNER" -m "Update"
+git update-ref refs/remotes/origin/made-up HEAD; run
+expect "planted: a made-up remote branch in this folder doesn't count" 1 'is committed by Someone Else'
+
 # --- dates (not checked: a commit can keep its own time zone) ------------------------------------
 fresh; echo x > a.txt; git add -A
 GIT_AUTHOR_DATE="2026-01-05T08:00:00-1000" GIT_COMMITTER_DATE="2026-01-05T08:00:00-1000" git commit -q --author="$OWNER" -m "Update"; run
